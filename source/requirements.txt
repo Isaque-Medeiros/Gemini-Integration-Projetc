@@ -1,0 +1,52 @@
+# ============================================================
+# AutoAgent - Sistema de Orquestração Autônoma Remota (JARVIS)
+# Python >= 3.11
+#
+#   Instalação (o AutoAgent.bat já faz isso):
+#     python -m venv venv
+#     venv\Scripts\python.exe -m pip install -r requirements.txt
+#     venv\Scripts\python.exe -m pip install --no-deps rapidocr-onnxruntime
+#     venv\Scripts\python.exe -m pip install onnxruntime pyclipper shapely pyyaml six
+#     venv\Scripts\python.exe -m playwright install chromium
+#
+# O RapidOCR é instalado com --no-deps de propósito: ele depende de
+# opencv-python (com GUI), e aqui usamos opencv-python-headless. Instalar os
+# dois deixa duas distribuições disputando o módulo cv2.
+# ============================================================
+
+# --- Núcleo ---
+watchdog>=4.0.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+python-docx>=1.1.0
+Pillow>=10.0.0
+pyperclip>=1.8.2
+
+# --- LLM na nuvem ---
+openai>=1.30.0
+
+# --- Navegador ---
+playwright>=1.44.0
+
+# --- Controle de GUI / desktop (JARVIS) ---
+pyautogui>=0.9.54
+pygetwindow>=0.0.9
+mss>=9.0.1
+psutil>=5.9.0
+keyring>=24.0.0
+pywin32-ctypes>=0.2.0
+
+# --- Visão computacional (rápido e leve: sem GUI) ---
+opencv-python-headless>=4.8.0
+
+# --- OCR (instalar com --no-deps; ver cabeçalho) ---
+# rapidocr-onnxruntime>=1.3.0
+# --- Dependências diretas do OCR ---
+onnxruntime>=1.16.0
+pyclipper>=1.3.0
+shapely>=2.0.0
+PyYAML>=6.0
+six>=1.16.0
+
+# --- UI Automation do Windows ---
+pywinauto>=0.6.9

@@ -1,0 +1,33 @@
+{
+  "id": "gui_demo",
+  "tipo": "system_shell",
+  "gui_actions": [
+    {
+      "acao": "atalho",
+      "teclas": [
+        "win",
+        "r"
+      ]
+    },
+    {
+      "acao": "esperar",
+      "segundos": 0.8
+    },
+    {
+      "acao": "digitar",
+      "texto": "notepad"
+    },
+    {
+      "acao": "pressionar",
+      "tecla": "enter"
+    },
+    {
+      "acao": "esperar",
+      "segundos": 1.5
+    },
+    {
+      "acao": "colar",
+      "texto": "Escrito pelo AutoAgent via gui_actions (pyautogui + pyperclip)."
+    }
+  ]
+}

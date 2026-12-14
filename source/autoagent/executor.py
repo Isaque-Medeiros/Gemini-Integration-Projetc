@@ -1,0 +1,353 @@
+"""Executor central (Camada 4).
+
+Recebe uma ``Order`` já validada, escolhe a engine correta, executa e devolve um
+``TaskReport`` com status, saída e artefatos. Toda exceção é convertida em
+relatório — o watcher nunca morre por causa de uma ordem ruim.
+"""
+
+from __future__ import annotations
+
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from .config import Config
+from .llm import LLMClient
+from .logging_setup import get_logger
+from .reporter import Reporter, TaskReport
+from .schemas import Order
+from .security import safe_filename, validate_script_args
+from .tasks import (
+    ACOES_SUPORTADAS,
+    criar_documento_docx,
+    enviar_whatsapp_direto,
+    rodar_browser_autonomo,
+    rodar_harness_desenvolvimento,
+    rodar_script_local,
+    rodar_system_shell,
+)
+from .tasks.code import destino_do_projeto
+from .token_optimizer import (
+    ECONOMIA_BYPASS_ESTIMADA,
+    TIPOS_LLM,
+    Plano,
+    executar_bypass,
+    obter_telemetria,
+    planejar,
+    registrar_economia,
+    zerar_telemetria,
+)
+
+log = get_logger("executor")
+
+
+class Executor:
+    """Despachante de tarefas. Uma instância por processo."""
+
+    def __init__(self, config: Config, llm: LLMClient | None = None, reporter: Reporter | None = None) -> None:
+        self.config = config
+        self.llm = llm or LLMClient(config)
+        self.reporter = reporter or Reporter(config)
+
+    # ------------------------------------------------------------------ #
+
+    def executar(self, ordem: Order, *, tentativa: int = 1) -> TaskReport:
+        """Executa a ordem e persiste o relatório. Nunca levanta exceção."""
+        inicio = datetime.now()
+        zerar_telemetria()
+        relatorio = TaskReport(
+            ordem_id=ordem.id,
+            tipo=ordem.tipo,
+            modelo=ordem.modelo,
+            status="ERRO",
+            inicio=inicio,
+            tentativa=tentativa,
+            meta={"dry_run": ordem.dry_run, "prioridade": ordem.prioridade},
+        )
+
+        log.info("Executando %s (tentativa %d)", ordem.resumo, tentativa)
+
+        plano: Plano | None = None
+        gravador = None
+        artefatos: list[str] = []
+
+        try:
+            # 1) Planejamento de economia (antes de qualquer chamada de LLM)
+            plano = planejar(ordem, self.config, self.llm)
+            if plano.zero_token or plano.forcou_local:
+                log.info("Economia de tokens: %s", plano.descrever())
+                relatorio.meta["economia"] = plano.descrever()
+
+            # 2) Gravação de vídeo como sub-etapa (se pedida)
+            if ordem.gravar_video and not ordem.dry_run:
+                from .media_capture import GravadorVideo
+
+                gravador = GravadorVideo(
+                    self.config, ordem.id, fps=12, janela=ordem.janela or ""
+                )
+                gravador.iniciar()
+
+            # 3) Bypass zero-token ou despacho normal
+            prazo = time.monotonic() + (ordem.timeout_s or self.config.task_timeout_s)
+            resultado_bypass = executar_bypass(ordem, self.config, plano)
+            if resultado_bypass is not None:
+                saida, artefatos = resultado_bypass
+                relatorio.meta["zero_token"] = True
+                economia_confirmada = True
+            else:
+                saida, artefatos = self._despachar(ordem, plano, prazo)
+                # Tipos que por desenho não chamam esta API confirmam a economia;
+                # um bypass de URL que falhou e caiu no agente, não.
+                economia_confirmada = bool(plano and plano.zero_token and ordem.tipo not in TIPOS_LLM)
+
+            if economia_confirmada and plano is not None:
+                registrar_economia(ECONOMIA_BYPASS_ESTIMADA, plano.motivo or "zero-token")
+
+            relatorio.status = "SUCESSO"
+            relatorio.detalhes = saida
+            relatorio.artefatos = artefatos
+            relatorio.sumario = self._sumarizar(ordem, saida)
+        except Exception as exc:  # noqa: BLE001 - qualquer falha vira relatório
+            relatorio.status = "ERRO"
+            relatorio.erro = f"{type(exc).__name__}: {exc}"
+            relatorio.detalhes = traceback.format_exc()
+            relatorio.artefatos = artefatos
+            log.exception("Falha na ordem %s", ordem.id)
+        finally:
+            # Fecha a gravação mesmo em erro, preservando a evidência.
+            if gravador is not None:
+                try:
+                    caminho = gravador.parar()
+                    if caminho:
+                        artefatos.append(str(caminho))
+                        relatorio.artefatos = list(dict.fromkeys(artefatos))
+                except Exception:  # noqa: BLE001
+                    log.exception("Falha ao finalizar gravação de %s", ordem.id)
+
+            # Telemetria de tokens (gasta vs. economizada)
+            try:
+                relatorio.tokens = obter_telemetria().resumo()
+            except Exception:  # noqa: BLE001
+                relatorio.tokens = {}
+
+            relatorio.fim = datetime.now()
+            try:
+                self.reporter.save(relatorio)
+            except Exception:  # noqa: BLE001
+                log.exception("Não foi possível salvar o relatório de %s", ordem.id)
+
+        log.info(
+            "Ordem %s finalizada: %s em %.1fs (%d tokens, %d economizados)",
+            ordem.id, relatorio.status, relatorio.duracao_s,
+            relatorio.tokens.get("tokens_totais", 0),
+            relatorio.tokens.get("tokens_economizados", 0),
+        )
+        return relatorio
+
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _modelo_efetivo(ordem: Order, plano: Plano | None) -> str:
+        if plano is not None and plano.modelo:
+            return plano.modelo
+        return ordem.modelo
+
+    # ------------------------------------------------------------------ #
+
+    def _despachar(
+        self, ordem: Order, plano: Plano | None = None, prazo: float | None = None
+    ) -> tuple[str, list[str]]:
+        tipo = ordem.tipo
+        artefatos: list[str] = []
+        cfg = self.config
+        modelo = self._modelo_efetivo(ordem, plano)
+        economia = bool(plano.modo_economia) if plano else False
+
+        if tipo == "browser":
+            resultado = rodar_browser_autonomo(
+                ordem.instrucao,
+                cfg,
+                self.llm,
+                modelo=modelo,
+                max_steps=cfg.max_browser_steps,
+                ordem_id=ordem.id,
+                dry_run=ordem.dry_run,
+                usar_perfil_principal=ordem.usar_perfil_principal,
+                modo_economia=economia,
+                prazo=prazo,
+            )
+            if not resultado.sucesso:
+                # "finish" não é sinônimo de sucesso: login wall/models que
+                # admitem fracasso precisam virar ERRO no relatório.
+                from .tasks.browser import BrowserError
+
+                raise BrowserError(
+                    "Navegação NÃO concluiu o objetivo.\n\n" + resultado.resumo()
+                )
+            return resultado.resumo(), artefatos + resultado.screenshots
+
+        if tipo == "codigo":
+            saida = rodar_harness_desenvolvimento(
+                ordem.instrucao,
+                cfg,
+                modelo=ordem.modelo,
+                pasta_projeto=ordem.pasta_projeto,
+                usar_rea=ordem.usar_rea,
+                publicar_git=ordem.publicar_git,
+                nome_repo=ordem.nome_repo,
+                timeout_s=ordem.timeout_s,
+                dry_run=ordem.dry_run,
+            )
+            projeto = destino_do_projeto(ordem.pasta_projeto, cfg)
+            return saida, artefatos + ([str(projeto)] if projeto.exists() else [])
+
+        if tipo == "system_shell":
+            saida, artefatos = rodar_system_shell(ordem, cfg)
+            return saida, artefatos
+
+        if tipo == "desktop_jarvis":
+            from .tasks.desktop_jarvis import executar_desktop_jarvis
+
+            return executar_desktop_jarvis(
+                ordem, cfg, self.llm, modelo=modelo, modo_economia=economia, prazo=prazo
+            )
+
+        if tipo == "captura_midia":
+            from .media_capture import executar_captura_midia
+
+            return executar_captura_midia(ordem, cfg)
+
+        if tipo == "gerenciar_contas_google":
+            from .google_accounts import executar_gerenciar_contas
+
+            return executar_gerenciar_contas(ordem, cfg)
+
+        if tipo == "system_guardian":
+            from .system_guardian import executar_system_guardian
+
+            return executar_system_guardian(ordem, cfg)
+
+        if tipo == "script_local":
+            # Valida cedo, antes de qualquer efeito colateral
+            validate_script_args(ordem.args)
+            saida = rodar_script_local(
+                ordem.alvo, cfg, ordem.args, modelo=ordem.modelo
+            )
+            return saida, artefatos
+
+        if tipo == "whatsapp_direto":
+            if ordem.dry_run:
+                return (
+                    "[DRY-RUN] Envio de WhatsApp não executado.\n"
+                    f"Destinatário: {ordem.destinatario}\n"
+                    f"Mensagem: {ordem.mensagem[:500]}\n"
+                    f"Anexo: {ordem.anexo or '(nenhum)'}",
+                    artefatos,
+                )
+            saida = enviar_whatsapp_direto(
+                destinatario=ordem.destinatario,
+                mensagem=ordem.mensagem,
+                config=cfg,
+                caminho_anexo=ordem.anexo or None,
+                usar_perfil_principal=ordem.usar_perfil_principal,
+            )
+            return saida, artefatos
+
+        if tipo == "docx_e_whatsapp":
+            caminho_doc = ordem.caminho_doc or str(
+                cfg.logs_dir / "docs" / f"doc_{safe_filename(ordem.id)}.docx"
+            )
+            if ordem.dry_run:
+                doc_path = criar_documento_docx(
+                    caminho_doc, ordem.titulo_doc, ordem.paragrafos, cfg, subtitulo=ordem.id
+                )
+                return (
+                    "[DRY-RUN] Documento gerado, WhatsApp NÃO enviado.\n"
+                    f"Documento: {doc_path}\n"
+                    f"Destinatário: {ordem.destinatario}\n"
+                    f"Mensagem: {ordem.mensagem[:300]}",
+                    [str(doc_path)],
+                )
+            doc_path = criar_documento_docx(
+                caminho_doc, ordem.titulo_doc, ordem.paragrafos, cfg, subtitulo=ordem.id
+            )
+            artefatos.append(str(doc_path))
+            saida_zap = enviar_whatsapp_direto(
+                destinatario=ordem.destinatario,
+                mensagem=ordem.mensagem or "Documento enviado pelo AutoAgent.",
+                config=cfg,
+                caminho_anexo=doc_path,
+                usar_perfil_principal=ordem.usar_perfil_principal,
+            )
+            return f"Documento salvo em: {doc_path}\n{saida_zap}", artefatos
+
+        if tipo == "hibrido":
+            saida_codigo = rodar_harness_desenvolvimento(
+                ordem.instrucao_codigo,
+                cfg,
+                modelo=modelo,
+                pasta_projeto=ordem.pasta_projeto,
+                usar_rea=ordem.usar_rea,
+                publicar_git=ordem.publicar_git,
+                nome_repo=ordem.nome_repo,
+                timeout_s=ordem.timeout_s,
+                dry_run=ordem.dry_run,
+            )
+            projeto = destino_do_projeto(ordem.pasta_projeto, cfg)
+            if projeto.exists():
+                artefatos.append(str(projeto))
+
+            if ordem.dry_run:
+                return (
+                    "--- ETAPA CÓDIGO (dry-run) ---\n" + saida_codigo,
+                    artefatos,
+                )
+
+            resultado_browser = rodar_browser_autonomo(
+                ordem.instrucao_browser,
+                cfg,
+                self.llm,
+                modelo=modelo,
+                max_steps=cfg.max_browser_steps,
+                ordem_id=ordem.id,
+                usar_perfil_principal=ordem.usar_perfil_principal,
+                modo_economia=economia,
+                prazo=prazo,
+            )
+            artefatos += resultado_browser.screenshots
+            return (
+                "--- ETAPA CÓDIGO ---\n"
+                + saida_codigo
+                + "\n\n--- ETAPA BROWSER ---\n"
+                + resultado_browser.resumo(),
+                artefatos,
+            )
+
+        raise ValueError(f"Tipo de tarefa inválido: {tipo}")
+
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _sumarizar(ordem: Order, saida: str) -> str:
+        """Primeira linha útil da saída, para o status_geral.md."""
+        for linha in saida.splitlines():
+            linha = linha.strip()
+            if linha and not linha.startswith(("[", "```")):
+                return linha[:300]
+        return f"Ordem {ordem.tipo} executada."
+
+
+# --------------------------------------------------------------------------- #
+# API funcional (compatibilidade com o documento original)
+# --------------------------------------------------------------------------- #
+
+def processar_ordem(ordem: Order | dict, config: Config | None = None) -> TaskReport:
+    """Executa uma ordem (objeto ou dict bruto) e devolve o relatório."""
+    from .config import get_config
+
+    cfg = config or get_config()
+    if isinstance(ordem, dict):
+        ordem = Order.parse(ordem)
+    return Executor(cfg).executar(ordem)

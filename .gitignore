@@ -1,0 +1,23 @@
+# Arquivos locais de inspeção e build
+/_build/
+/_inspect/
+/_source/
+/_test_install/
+/source/dist/
+/AutoAgent-Setup-*.exe
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Configuração local
+.env
+.env.*
+!.env.example
+
+# Sistema
+Thumbs.db
+desktop.ini
+.DS_Store

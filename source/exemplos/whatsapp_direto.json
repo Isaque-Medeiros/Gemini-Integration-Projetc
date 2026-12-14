@@ -1,0 +1,7 @@
+{
+  "id": "zap_demo",
+  "tipo": "whatsapp_direto",
+  "modelo": "gemma4-local",
+  "destinatario": "5511999999999",
+  "mensagem": "Teste do AutoAgent."
+}

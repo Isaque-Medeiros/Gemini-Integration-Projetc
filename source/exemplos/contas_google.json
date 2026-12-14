@@ -1,0 +1,5 @@
+{
+  "id": "contas_demo",
+  "tipo": "gerenciar_contas_google",
+  "acao": "listar"
+}

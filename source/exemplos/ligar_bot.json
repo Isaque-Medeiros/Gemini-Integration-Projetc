@@ -1,0 +1,6 @@
+{
+  "id": "ativar_bot_links",
+  "tipo": "script_local",
+  "modelo": "gemma4-local",
+  "alvo": "bot_links"
+}

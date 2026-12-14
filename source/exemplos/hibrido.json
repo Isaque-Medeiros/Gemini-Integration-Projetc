@@ -1,0 +1,8 @@
+{
+  "id": "hibrido_demo",
+  "tipo": "hibrido",
+  "modelo": "deepseek-api",
+  "pasta_projeto": "DashboardDemo",
+  "instrucao_codigo": "Crie um index.html com um contador em JavaScript.",
+  "instrucao_browser": "Abra file:/// e verifique se o contador aparece."
+}

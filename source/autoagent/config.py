@@ -1,0 +1,320 @@
+"""Configuração central do AutoAgent.
+
+Toda a configuração vem do arquivo ``.env`` na raiz do projeto (veja
+``.env.example``). Este módulo não tem efeitos colaterais além de ler o
+ambiente: as pastas só são criadas quando ``Config.ensure_dirs()`` é chamado.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Literal
+
+try:  # python-dotenv é obrigatório, mas o erro deve ser legível
+    from dotenv import load_dotenv
+except ImportError as exc:  # pragma: no cover
+    raise SystemExit(
+        "Dependência ausente: python-dotenv.\n"
+        "Ative o venv e rode: pip install -r requirements.txt"
+    ) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Utilidades
+# --------------------------------------------------------------------------- #
+
+def _env(name: str, default: str = "") -> str:
+    """Lê uma variável de ambiente já carregada, sem espaços nas pontas."""
+    return (os.getenv(name) or default).strip()
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = _env(name)
+    if not raw:
+        return default
+    return raw.lower() in {"1", "true", "sim", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_list(name: str) -> list[str]:
+    raw = _env(name)
+    if not raw:
+        return []
+    # Aceita vírgula ou ponto-e-vírgula como separador.
+    for sep in (";", ","):
+        raw = raw.replace(sep, "|")
+    return [item.strip() for item in raw.split("|") if item.strip()]
+
+
+def _resolve(path_str: str, base: Path) -> Path:
+    """Resolve um caminho relativo contra a raiz do projeto."""
+    path = Path(path_str).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    return path
+
+
+# --------------------------------------------------------------------------- #
+# Configuração
+# --------------------------------------------------------------------------- #
+
+@dataclass(slots=True)
+class Config:
+    """Configuração imutável em tempo de execução (carregada uma vez)."""
+
+    base_dir: Path
+    queue_dir: Path
+    done_dir: Path
+    failed_dir: Path
+    processing_dir: Path
+    reports_dir: Path
+    logs_dir: Path
+    state_dir: Path
+    chrome_profile: Path
+    projects_dir: Path
+
+    # --- LLMs ---
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
+    ollama_base_url: str = "http://localhost:11434/v1"
+    model_deepseek_api: str = "deepseek-chat"
+    model_deepseek_reasoner: str = "deepseek-reasoner"
+    model_deepseek_local: str = "deepseek-r1:8b"
+    model_gemma_local: str = "gemma4:e4b-it-qat"
+    default_model: str = "deepseek-api"
+    llm_timeout_s: int = 180
+    llm_max_retries: int = 3
+    prefer_local_when_offline: bool = True
+    # Nuvem falhou de vez? Tenta o Ollama antes de derrubar a tarefa.
+    llm_fallback_local: bool = True
+
+    # --- Execução ---
+    max_browser_steps: int = 20
+    browser_headless: bool = False
+    task_timeout_s: int = 900
+    max_retries: int = 2
+    retry_backoff_s: int = 30
+    max_parallel: int = 1
+    # Tempo de espera pela pasta da fila no boot (o Google Drive pode montar
+    # depois do logon; sem isso o watcher morreria no primeiro boot).
+    fila_espera_s: int = 300
+
+    # --- Economia de tokens ---
+    token_economy_modo: bool = False
+
+    # --- Higiene / retenção (sistema roda 24/7) ---
+    retencao_dias: int = 7
+    ledger_max: int = 1000
+
+    # --- 2FA / multi-contas ---
+    alerta_2fa_telefone: str = ""
+
+    # --- Segurança ---
+    # Padrão: IRRESTRITO. Confinamento e allowlists só com SEGURANCA_RESTRITA=true.
+    seguranca_restrita: bool = False
+    strict_signature: bool = False
+    queue_secret: str = ""
+    allowed_recipients: list[str] = field(default_factory=list)
+    allowed_domains: list[str] = field(default_factory=list)
+    allow_git_push: bool = True
+
+    # --- Integrações locais ---
+    dsh_cmd: str = ""
+    dsh_permission_mode: str = "danger-full-access"
+    dsh_timeout_s: int = 1800
+    rea_path: str = ""
+    bot_links_path: str = ""
+    chrome_path: str = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    chrome_user_data: str = ""
+    encerrar_chrome_automatico: bool = True
+    whatsapp_headless: bool = False
+
+    # --- GUI (system_shell) ---
+    gui_failsafe: bool = True
+
+    # --- Serviços ---
+    inbox_enabled: bool = False
+    inbox_host: str = "127.0.0.1"
+    inbox_port: int = 8787
+    inbox_token: str = ""
+
+    @classmethod
+    def load(cls, env_file: Path | None = None) -> "Config":
+        """Carrega o ``.env`` e devolve a configuração pronta."""
+        if env_file is None:
+            env_file = Path(__file__).resolve().parent.parent / ".env"
+        if env_file.exists():
+            # override=False: variáveis já presentes no ambiente têm precedência
+            # sobre o .env (permite testes e overrides pontuais sem editar o arquivo).
+            load_dotenv(env_file, override=False)
+
+        base = Path(_env("AUTOAGENT_HOME", str(Path(__file__).resolve().parent.parent)))
+
+        queue = _resolve(_env("QUEUE_DIR", "queue"), base)
+
+        localappdata = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        user_data_padrao = str(Path(localappdata) / "Google" / "Chrome" / "User Data")
+
+        return cls(
+            base_dir=base,
+            queue_dir=queue,
+            done_dir=queue / "Concluidos",
+            failed_dir=queue / "Falhas",
+            processing_dir=queue / "Processando",
+            reports_dir=_resolve(_env("REPORTS_DIR", ""), base) if _env("REPORTS_DIR") else queue / "Relatorios",
+            logs_dir=_resolve(_env("LOGS_DIR", "logs"), base),
+            state_dir=_resolve(_env("STATE_DIR", "state"), base),
+            chrome_profile=_resolve(_env("CHROME_PROFILE", "ChromeProfile"), base),
+            projects_dir=_resolve(_env("PROJECTS_DIR", "projects"), base),
+            deepseek_api_key=_env("DEEPSEEK_API_KEY"),
+            deepseek_base_url=_env("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+            ollama_base_url=_env("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
+            model_deepseek_api=_env("MODEL_DEEPSEEK_API", "deepseek-chat"),
+            model_deepseek_reasoner=_env("MODEL_DEEPSEEK_REASONER", "deepseek-reasoner"),
+            model_deepseek_local=_env("MODEL_DEEPSEEK_LOCAL", "deepseek-r1:8b"),
+            model_gemma_local=_env("MODEL_GEMMA_LOCAL", "gemma4:e4b-it-qat"),
+            default_model=_env("DEFAULT_MODEL", "deepseek-api"),
+            llm_timeout_s=_env_int("LLM_TIMEOUT_S", 180),
+            llm_max_retries=_env_int("LLM_MAX_RETRIES", 3),
+            prefer_local_when_offline=_env_bool("PREFER_LOCAL_WHEN_OFFLINE", True),
+        llm_fallback_local=_env_bool("LLM_FALLBACK_LOCAL", True),
+            max_browser_steps=_env_int("MAX_BROWSER_STEPS", 20),
+            browser_headless=_env_bool("BROWSER_HEADLESS", False),
+            task_timeout_s=_env_int("TASK_TIMEOUT_S", 900),
+            max_retries=_env_int("MAX_RETRIES", 2),
+            retry_backoff_s=_env_int("RETRY_BACKOFF_S", 30),
+            max_parallel=max(1, _env_int("MAX_PARALLEL", 1)),
+            fila_espera_s=max(0, _env_int("QUEUE_WAIT_S", 300)),
+            token_economy_modo=_env_bool("TOKEN_ECONOMY_MODE", False),
+            retencao_dias=_env_int("RETENCAO_DIAS", 7),
+            ledger_max=max(100, _env_int("LEDGER_MAX", 1000)),
+            alerta_2fa_telefone=_env("ALERTA_2FA_TELEFONE"),
+            strict_signature=_env_bool("STRICT_SIGNATURE", False),
+            seguranca_restrita=_env_bool("SEGURANCA_RESTRITA", False),
+            queue_secret=_env("QUEUE_SECRET"),
+            allowed_recipients=_env_list("ALLOWED_RECIPIENTS"),
+            allowed_domains=_env_list("ALLOWED_DOMAINS"),
+            allow_git_push=_env_bool("ALLOW_GIT_PUSH", True),
+            dsh_cmd=_env("DSH_CMD"),
+            dsh_permission_mode=_env("DSH_PERMISSION_MODE", "danger-full-access"),
+            dsh_timeout_s=_env_int("DSH_TIMEOUT_S", 1800),
+            rea_path=_env("CAMINHO_REA"),
+            bot_links_path=_env("CAMINHO_BOT_LINKS"),
+            chrome_path=_env("CHROME_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            chrome_user_data=_env("CHROME_USER_DATA", user_data_padrao),
+            encerrar_chrome_automatico=_env_bool("ENCERRAR_CHROME", True),
+            whatsapp_headless=_env_bool("WHATSAPP_HEADLESS", False),
+            gui_failsafe=_env_bool("GUI_FAILSAFE", True),
+            inbox_enabled=_env_bool("INBOX_ENABLED", False),
+            inbox_host=_env("INBOX_HOST", "127.0.0.1"),
+            inbox_port=_env_int("INBOX_PORT", 8787),
+            inbox_token=_env("INBOX_TOKEN"),
+        )
+
+    # -- pastas -------------------------------------------------------------
+
+    def directories(self) -> Iterable[Path]:
+        return (
+            self.queue_dir,
+            self.done_dir,
+            self.failed_dir,
+            self.processing_dir,
+            self.reports_dir,
+            self.logs_dir,
+            self.state_dir,
+            self.projects_dir,
+            self.chrome_profile,
+        )
+
+    def ensure_dirs(self) -> None:
+        for directory in self.directories():
+            directory.mkdir(parents=True, exist_ok=True)
+
+    # -- introspecção -------------------------------------------------------
+
+    @property
+    def dsh_available(self) -> bool:
+        if not self.dsh_cmd:
+            return False
+        candidate = Path(self.dsh_cmd)
+        return candidate.exists()
+
+    def warnings(self) -> list[str]:
+        """Problemas de configuração que não impedem o boot, mas devem ser vistos."""
+        problems: list[str] = []
+        if not self.deepseek_api_key:
+            problems.append(
+                "DEEPSEEK_API_KEY ausente: tarefas com modelos 'deepseek-api' ou "
+                "'deepseek-reasoner' vão falhar."
+            )
+        if not self.queue_secret and self.strict_signature:
+            problems.append(
+                "STRICT_SIGNATURE=true sem QUEUE_SECRET: nenhuma ordem será aceita."
+            )
+        if not self.dsh_available:
+            problems.append(
+                "DSH_CMD não configurado/apontando para arquivo inexistente: "
+                "tarefas do tipo 'codigo' vão falhar."
+            )
+        if not self.seguranca_restrita:
+            problems.append(
+                "MODO IRRESTRITO ATIVO: ordens desta fila podem ler/escrever qualquer "
+                "caminho, executar PowerShell arbitrário e controlar o mouse/teclado. "
+                "Proteja o acesso à fila e ao inbox (token)."
+            )
+        if not self.queue_dir.exists():
+            problems.append(
+                f"Pasta da fila não existe ainda: {self.queue_dir} "
+                "(será criada no boot; confirme se o Drive está sincronizado)."
+            )
+        if self.dsh_permission_mode != "danger-full-access":
+            problems.append(
+                f"DSH_PERMISSION_MODE={self.dsh_permission_mode}: o motor de código "
+                "seguirá confinado ao workspace do projeto."
+            )
+        return problems
+
+    @property
+    def modo_seguranca(self) -> str:
+        return "RESTRITO" if self.seguranca_restrita else "IRRESTRITO"
+
+    @property
+    def perfil_chrome_principal(self) -> Path:
+        """Caminho do perfil real do usuário (Chrome normal)."""
+        return Path(self.chrome_user_data).expanduser()
+
+
+# --------------------------------------------------------------------------- #
+# Serialização de console (Windows)
+# --------------------------------------------------------------------------- #
+
+def configure_console_encoding() -> None:
+    """Evita UnicodeEncodeError no console do Windows (cp850/cp1252)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):  # pragma: no cover
+            pass
+
+
+_cached: Config | None = None
+
+
+def get_config(refresh: bool = False) -> Config:
+    """Devolve a configuração (memoizada)."""
+    global _cached
+    if _cached is None or refresh:
+        _cached = Config.load()
+    return _cached

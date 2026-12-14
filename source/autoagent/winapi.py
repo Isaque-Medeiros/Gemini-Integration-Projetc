@@ -1,0 +1,198 @@
+"""Acesso rápido à API Win32 para janelas.
+
+Por que existe: enumerar janelas com ``pywinauto.Desktop().windows()`` custa
+~0,5–1 s (monta um wrapper UIA por janela). O mesmo dado, via ``EnumWindows``,
+sai em ~5 ms — duas ordens de grandeza de diferença num caminho que roda a cada
+passo do agente.
+
+Aqui ficam apenas primitivas baratas e sem estado. Quem precisa da árvore de
+controles (UIA) continua usando ``pywinauto`` sobre o ``handle`` devolvido.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import time
+from ctypes import wintypes
+from typing import Any
+
+SOLO_WINDOWS = os.name == "nt"
+
+# Constantes Win32
+SW_RESTORE = 9
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+VK_MENU = 0x12
+KEYEVENTF_KEYUP = 0x0002
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True) if SOLO_WINDOWS else None
+
+
+class _Cache:
+    """Cache com TTL para enumerações repetidas dentro do mesmo passo."""
+
+    def __init__(self, ttl: float = 0.4) -> None:
+        self.ttl = ttl
+        self._dados: list[dict[str, Any]] = []
+        self._quando = 0.0
+
+    def obter(self) -> list[dict[str, Any]]:
+        agora = time.monotonic()
+        if agora - self._quando > self.ttl:
+            self._dados = listar_janelas()
+            self._quando = agora
+        return [dict(j) for j in self._dados]
+
+    def invalidar(self) -> None:
+        self._quando = 0.0
+
+
+_cache = _Cache()
+
+
+def listar_janelas(*, incluir_invisiveis: bool = False) -> list[dict[str, Any]]:
+    """Janelas de nível superior, do jeito rápido.
+
+    Devolve dicts no mesmo formato usado pelo ``desktop_jarvis``:
+    ``titulo``, ``classe``, ``pid``, ``handle``, ``rect``, ``visivel``,
+    ``minimizada``.
+    """
+    if not SOLO_WINDOWS:  # pragma: no cover
+        return []
+
+    resultados: list[dict[str, Any]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)  # type: ignore[attr-defined]
+    def _callback(hwnd: int, _lparam: int) -> bool:
+        try:
+            visivel = bool(_user32.IsWindowVisible(hwnd))
+            if not visivel and not incluir_invisiveis:
+                return True
+
+            exstyle = _user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if exstyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE):
+                return True  # barras flutuantes, tooltips, etc.
+
+            tamanho = _user32.GetWindowTextLengthW(hwnd)
+            if tamanho <= 0 and not incluir_invisiveis:
+                return True
+            buffer = ctypes.create_unicode_buffer(tamanho + 1)
+            _user32.GetWindowTextW(hwnd, buffer, tamanho + 1)
+            titulo = buffer.value.strip()
+
+            retangulo = wintypes.RECT()
+            _user32.GetWindowRect(hwnd, ctypes.byref(retangulo))
+            largura = retangulo.right - retangulo.left
+            altura = retangulo.bottom - retangulo.top
+            if largura <= 0 or altura <= 0:
+                return True
+
+            pid = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+
+            classe = ctypes.create_unicode_buffer(256)
+            _user32.GetClassNameW(hwnd, classe, 256)
+
+            resultados.append(
+                {
+                    "titulo": titulo or "(sem título)",
+                    "classe": classe.value,
+                    "pid": int(pid.value),
+                    "handle": int(hwnd),
+                    "rect": (retangulo.left, retangulo.top, largura, altura),
+                    "visivel": visivel,
+                    "minimizada": bool(_user32.IsIconic(hwnd)),
+                }
+            )
+        except Exception:  # noqa: BLE001 - janela pode morrer no meio da enumeração
+            pass
+        return True
+
+    _user32.EnumWindows(_callback, 0)
+    resultados.sort(key=lambda j: (j["titulo"] == "(sem título)", -(j["rect"][2] * j["rect"][3])))
+    return resultados
+
+
+def listar_janelas_cache(ttl: float | None = None) -> list[dict[str, Any]]:
+    """Versão cacheada (padrão 0.4 s) — evita reenumerar dentro do mesmo passo."""
+    if ttl is not None and ttl != _cache.ttl:
+        _cache.ttl = ttl
+    return _cache.obter()
+
+
+def invalidar_cache() -> None:
+    _cache.invalidar()
+
+
+def janela_em_foco() -> dict[str, Any] | None:
+    """Janela ativa, com o mesmo formato de ``listar_janelas``."""
+    if not SOLO_WINDOWS:
+        return None
+    hwnd = _user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    for janela in listar_janelas_cache():
+        if janela["handle"] == hwnd:
+            return janela
+    # Fallback: janela em foco pode não estar na lista (sem título, por exemplo)
+    tamanho = _user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(tamanho + 1)
+    _user32.GetWindowTextW(hwnd, buffer, tamanho + 1)
+    retangulo = wintypes.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(retangulo))
+    pid = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return {
+        "titulo": buffer.value.strip() or "(sem título)",
+        "classe": "",
+        "pid": int(pid.value),
+        "handle": int(hwnd),
+        "rect": (
+            retangulo.left,
+            retangulo.top,
+            retangulo.right - retangulo.left,
+            retangulo.bottom - retangulo.top,
+        ),
+        "visivel": True,
+        "minimizada": bool(_user32.IsIconic(hwnd)),
+    }
+
+
+def focar(hwnd: int) -> bool:
+    """Traz a janela para frente. Devolve ``True`` se conseguiu.
+
+    ``SetForegroundWindow`` é recusado quando quem chama não está em primeiro
+    plano; o truque do Alt (pressionar e soltar) contorna a restrição sem
+    precisar de privilégio elevado.
+    """
+    if not SOLO_WINDOWS:
+        return False
+    try:
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, SW_RESTORE)
+        _user32.BringWindowToTop(hwnd)
+        if _user32.SetForegroundWindow(hwnd):
+            _cache.invalidar()
+            return True
+
+        _user32.keybd_event(VK_MENU, 0, 0, 0)
+        ok = bool(_user32.SetForegroundWindow(hwnd))
+        _user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+        _cache.invalidar()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def encontrar_janela(titulo: str, *, exato: bool = False) -> dict[str, Any] | None:
+    """Primeira janela cujo título casa (contém, por padrão)."""
+    alvo = (titulo or "").strip().lower()
+    if not alvo:
+        return None
+    for janela in listar_janelas_cache():
+        atual = janela["titulo"].lower()
+        if (atual == alvo) if exato else (alvo in atual):
+            return janela
+    return None

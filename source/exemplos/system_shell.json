@@ -1,0 +1,10 @@
+{
+  "id": "shell_demo",
+  "tipo": "system_shell",
+  "shell": "powershell",
+  "comando": [
+    "Write-Output ('Usuario: ' + $env:USERNAME)",
+    "Write-Output ('Maquina: ' + $env:COMPUTERNAME)",
+    "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "economia_demo",
+  "tipo": "browser",
+  "modelo": "deepseek-api",
+  "modo_economia": true,
+  "instrucao": "Abra https://example.com"
+}

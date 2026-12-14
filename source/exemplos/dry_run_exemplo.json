@@ -1,0 +1,7 @@
+{
+  "id": "teste_dry_run",
+  "tipo": "browser",
+  "modelo": "deepseek-api",
+  "dry_run": true,
+  "instrucao": "Acesse https://example.com e resuma a página."
+}

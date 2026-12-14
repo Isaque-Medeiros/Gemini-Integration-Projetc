@@ -1,0 +1,6 @@
+{
+  "id": "guardian_demo",
+  "tipo": "system_guardian",
+  "acao": "auditar",
+  "incluir_winget": false
+}

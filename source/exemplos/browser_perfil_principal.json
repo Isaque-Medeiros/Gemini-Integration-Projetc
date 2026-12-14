@@ -1,0 +1,7 @@
+{
+  "id": "browser_perfil_real",
+  "tipo": "browser",
+  "modelo": "deepseek-api",
+  "usar_perfil_principal": true,
+  "instrucao": "Abra https://web.whatsapp.com e verifique se a sessão já está autenticada (a lista de conversas aparece, sem QR Code). Use finish dizendo se está logado."
+}

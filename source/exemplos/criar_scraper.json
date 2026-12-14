@@ -1,0 +1,10 @@
+{
+  "id": "dev_extrator_demo",
+  "tipo": "codigo",
+  "modelo": "deepseek-reasoner",
+  "pasta_projeto": "ExtratorProdutos",
+  "usar_rea": false,
+  "publicar_git": false,
+  "nome_repo": "extrator-produtos-auto",
+  "instrucao": "Crie um script Python assíncrono que baixe https://example.com e escreva o título e os parágrafos da página em dados.csv. Inclua requirements.txt e README.md."
+}

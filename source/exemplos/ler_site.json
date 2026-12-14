@@ -1,0 +1,6 @@
+{
+  "id": "leitura_site_demo",
+  "tipo": "browser",
+  "modelo": "deepseek-api",
+  "instrucao": "Acesse https://example.com, leia o conteúdo visível e me diga em 3 tópicos o que a página apresenta."
+}

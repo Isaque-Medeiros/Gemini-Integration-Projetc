@@ -1,0 +1,8 @@
+{
+  "id": "jarvis_demo",
+  "tipo": "desktop_jarvis",
+  "modelo": "deepseek-api",
+  "modo_economia": true,
+  "max_steps": 8,
+  "instrucao": "Abra o Notepad e escreva a frase 'AutoAgent no controle'. Depois pare."
+}

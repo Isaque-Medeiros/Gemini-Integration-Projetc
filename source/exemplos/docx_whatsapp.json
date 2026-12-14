@@ -1,0 +1,13 @@
+{
+  "id": "doc_whatsapp_demo",
+  "tipo": "docx_e_whatsapp",
+  "modelo": "gemma4-local",
+  "titulo_doc": "Pauta de Reunião",
+  "paragrafos": [
+    "1. Revisão de arquitetura do sistema autônomo.",
+    "2. Definição de prioridades para a próxima semana.",
+    "3. Validação de entregas."
+  ],
+  "destinatario": "Meu Numero",
+  "mensagem": "documento enviado atraves do robo automático"
+}
