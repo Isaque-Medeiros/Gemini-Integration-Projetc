@@ -10,7 +10,7 @@ Uso:
     python installer/build_exe.py --sem-build
 
 Saída:
-    dist\\AutoAgent-Setup-<versao>.exe
+    dist\\Climo-Setup-<versao>.exe
 """
 
 from __future__ import annotations
@@ -37,12 +37,12 @@ ASSEMBLY_INFO = r"""
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-[assembly: AssemblyTitle("AutoAgent Setup")]
-[assembly: AssemblyDescription("Instalador do AutoAgent - orquestrador autonomo para Windows")]
+[assembly: AssemblyTitle("Climo Setup")]
+[assembly: AssemblyDescription("Instalador do Climo - Auto Agent para Windows")]
 [assembly: AssemblyCompany("@@FORNECEDOR@@")]
-[assembly: AssemblyProduct("AutoAgent")]
+[assembly: AssemblyProduct("Climo")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 @@FORNECEDOR@@ - CNPJ @@CNPJ@@")]
-[assembly: AssemblyTrademark("AutoAgent")]
+[assembly: AssemblyTrademark("Climo")]
 [assembly: AssemblyCulture("")]
 [assembly: AssemblyVersion("@@VERSAO4@@")]
 [assembly: AssemblyFileVersion("@@VERSAO4@@")]
@@ -70,7 +70,7 @@ internal static class Program
     {
         string destino = Path.Combine(
             Path.GetTempPath(),
-            "AutoAgentSetup_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            "ClimoSetup_" + Guid.NewGuid().ToString("N").Substring(0, 8));
 
         try
         {
@@ -103,7 +103,7 @@ internal static class Program
         {
             MessageBox.Show(
                 "Nao foi possivel iniciar o instalador:\n\n" + erro.Message,
-                "AutoAgent",
+                "Climo",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
@@ -155,7 +155,7 @@ def _zipar(pacote: Path) -> Path:
 
 def _icone() -> Path | None:
     """Usa o icone oficial da marca; gera um fallback simples sem ele."""
-    oficial = RAIZ / "installer" / "AutoAgent.ico"
+    oficial = RAIZ / "installer" / "Climo.ico"
     if oficial.exists():
         return oficial
 
@@ -164,19 +164,16 @@ def _icone() -> Path | None:
     except ImportError:
         return None
 
-    destino = DIST / "autoagent.ico"
+    destino = DIST / "climo.ico"
     tamanhos = [(16, 16), (32, 32), (48, 48), (256, 256)]
     imagens = []
     for largura, altura in tamanhos:
         img = Image.new("RGBA", (largura, altura), (0, 0, 0, 0))
         desenho = ImageDraw.Draw(img)
         raio = max(2, largura // 5)
-        desenho.rounded_rectangle([0, 0, largura - 1, altura - 1], radius=raio, fill=(59, 130, 246, 255))
-        # letra "A" desenhada com linhas (sem depender de fonte do sistema)
-        margem = largura * 0.28
-        desenho.line([(margem, altura - margem), (largura / 2, margem)], fill=(255, 255, 255, 255), width=max(1, largura // 10))
-        desenho.line([(largura / 2, margem), (largura - margem, altura - margem)], fill=(255, 255, 255, 255), width=max(1, largura // 10))
-        desenho.line([(largura * 0.36, altura * 0.68), (largura * 0.64, altura * 0.68)], fill=(255, 255, 255, 255), width=max(1, largura // 12))
+        desenho.rounded_rectangle([0, 0, largura - 1, altura - 1], radius=raio, fill=(10, 92, 255, 255))
+        box = [largura * 0.26, altura * 0.26, largura * 0.74, altura * 0.74]
+        desenho.arc(box, start=30, end=330, fill=(255, 255, 255, 255), width=max(1, largura // 9))
         imagens.append(img)
     imagens[0].save(destino, format="ICO", sizes=tamanhos)
     return destino
@@ -191,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"ERRO: csc.exe não encontrado em {CSC}")
 
     ver = versao()
-    pacote = DIST / f"AutoAgent-{ver}"
+    pacote = DIST / f"Climo-{ver}"
     if not args.sem_build or not pacote.exists():
         print("  montando pacote...")
         _build_ps1()
@@ -219,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest = RAIZ / "installer" / "launcher.manifest"
 
-    destino = DIST / f"AutoAgent-Setup-{ver}.exe"
+    destino = DIST / f"Climo-Setup-{ver}.exe"
     if destino.exists():
         destino.unlink()
 

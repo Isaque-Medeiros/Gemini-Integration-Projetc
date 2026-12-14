@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Instala o AutoAgent em %LOCALAPPDATA%\AutoAgent.
+    Instala o Climo em %LOCALAPPDATA%\Climo.
 
 .DESCRIPTION
     Instalador leve, sem privilegio de administrador e sem dependencias externas.
@@ -9,7 +9,8 @@
     desinstalacao em "Aplicativos e recursos" do usuario.
 
     O ambiente Python (venv + dependencias) e criado no primeiro uso pelo
-    AutoAgent.bat -- no instalador, para ele nao ficar 5 minutos "parado".
+    AutoAgent.bat (identificador interno) -- no instalador, para ele nao ficar
+    5 minutos "parado".
 
     OBS.: este arquivo e ASCII de proposito. O PowerShell 5.1 le .ps1 sem BOM
     como ANSI e acentos quebrariam a execucao.
@@ -39,13 +40,13 @@ function Falhar($texto) { Write-Host "  [ERRO] $texto" -ForegroundColor Red; exi
 # --- caminhos ---------------------------------------------------------------
 if (-not $Origem) { $Origem = Split-Path -Parent $PSScriptRoot }
 if (-not $Destino) {
-    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "AutoAgent" }
-    else { $Destino = Join-Path $env:USERPROFILE "AutoAgent" }
+    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "Climo" }
+    else { $Destino = Join-Path $env:USERPROFILE "Climo" }
 }
 $Origem = (Resolve-Path $Origem).Path
 
 Write-Host ""
-Write-Host "  AutoAgent - instalacao" -ForegroundColor Cyan
+Write-Host "  Climo - instalacao" -ForegroundColor Cyan
 Write-Host "  origem:  $Origem"
 Write-Host "  destino: $Destino"
 Write-Host ""
@@ -107,7 +108,7 @@ if (Test-Path $init) {
 }
 
 $bat = Join-Path $Destino "AutoAgent.bat"
-$iconeArquivo = Join-Path $Destino "installer\AutoAgent.ico"
+$iconeArquivo = Join-Path $Destino "installer\Climo.ico"
 if (Test-Path $iconeArquivo) {
     $icone = "$iconeArquivo,0"
 } else {
@@ -126,32 +127,32 @@ if (-not $SemAtalhos) {
 
     $desktop = [Environment]::GetFolderPath("Desktop")
     if ($desktop) {
-        $atalho = $ws.CreateShortcut((Join-Path $desktop "AutoAgent.lnk"))
+        $atalho = $ws.CreateShortcut((Join-Path $desktop "Climo.lnk"))
         $atalho.TargetPath = $bat
         $atalho.WorkingDirectory = $Destino
         $atalho.IconLocation = $icone
-        $atalho.Description = "AutoAgent - inicia o sistema se nao estiver rodando"
+        $atalho.Description = "Climo - inicia o sistema se nao estiver rodando"
         $atalho.Save()
-        Escrever "atalho na Area de Trabalho"
+        Escrever "atalho Climo na Area de Trabalho"
     }
 
     $pastaStartup = [Environment]::GetFolderPath("Startup")
     if ($pastaStartup) {
-        $atalhoAuto = $ws.CreateShortcut((Join-Path $pastaStartup "AutoAgent.lnk"))
+        $atalhoAuto = $ws.CreateShortcut((Join-Path $pastaStartup "Climo.lnk"))
         $atalhoAuto.TargetPath = $bat
         $atalhoAuto.Arguments = "/silent"
         $atalhoAuto.WorkingDirectory = $Destino
         $atalhoAuto.WindowStyle = 7
         $atalhoAuto.IconLocation = $icone
-        $atalhoAuto.Description = "AutoAgent (inicializacao automatica)"
+        $atalhoAuto.Description = "Climo (inicializacao automatica)"
         $atalhoAuto.Save()
-        Escrever "atalho em Inicializar (roda no logon)"
+        Escrever "atalho Climo em Inicializar (roda no logon)"
     }
 }
 
 # --- entrada de desinstalacao ----------------------------------------------
 if (-not $SemRegistro) {
-    $chave = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoAgent"
+    $chave = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Climo"
     if (-not (Test-Path $chave)) { New-Item -Path $chave -Force | Out-Null }
 
     $desinstalador = Join-Path $Destino "installer\Desinstalar.ps1"
@@ -159,7 +160,7 @@ if (-not $SemRegistro) {
 
     $tamanhoKb = [int][Math]::Ceiling((Get-ChildItem $Destino -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1KB)
 
-    Set-ItemProperty -Path $chave -Name "DisplayName" -Value "AutoAgent (Orquestrador Autonomo)"
+    Set-ItemProperty -Path $chave -Name "DisplayName" -Value "Climo (Auto Agent)"
     Set-ItemProperty -Path $chave -Name "DisplayVersion" -Value $versao
     Set-ItemProperty -Path $chave -Name "DisplayIcon" -Value $icone
     Set-ItemProperty -Path $chave -Name "Publisher" -Value $fornecedor
@@ -193,12 +194,12 @@ Write-Host "  Instalado em: $Destino" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Proximos passos:"
 Write-Host "    1. edite $envDestino  (DEEPSEEK_API_KEY)"
-Write-Host "    2. abra o atalho AutoAgent na Area de Trabalho"
+Write-Host "    2. abra o atalho Climo na Area de Trabalho"
 Write-Host "       (ou rode: `"$bat`")"
 Write-Host ""
 
 if ($Iniciar) {
-    Escrever "iniciando o AutoAgent..."
+    Escrever "iniciando o Climo..."
     Start-Process -FilePath $bat -WorkingDirectory $Destino | Out-Null
 }
 

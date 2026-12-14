@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Desinstala o AutoAgent.
+    Desinstala o Climo.
 
 .DESCRIPTION
     Para o watcher e o inbox, remove atalhos, a entrada de desinstalacao e os
@@ -26,12 +26,12 @@ $ErrorActionPreference = "Continue"
 function Escrever($texto) { Write-Host "  $texto" }
 
 if (-not $Destino) {
-    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "AutoAgent" }
-    else { $Destino = Join-Path $env:USERPROFILE "AutoAgent" }
+    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "Climo" }
+    else { $Destino = Join-Path $env:USERPROFILE "Climo" }
 }
 
 Write-Host ""
-Write-Host "  AutoAgent - desinstalacao" -ForegroundColor Cyan
+Write-Host "  Climo - desinstalacao" -ForegroundColor Cyan
 Write-Host "  pasta: $Destino"
 Write-Host ""
 
@@ -102,7 +102,7 @@ if (-not $SemAtalhos) {
     $ws = New-Object -ComObject WScript.Shell
     foreach ($pasta in @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Startup"))) {
         if (-not $pasta) { continue }
-        $atalho = Join-Path $pasta "AutoAgent.lnk"
+        $atalho = Join-Path $pasta "Climo.lnk"
         if (-not (Test-Path $atalho)) { continue }
         try {
             $alvo = $ws.CreateShortcut($atalho).TargetPath
@@ -118,7 +118,7 @@ if (-not $SemAtalhos) {
 
 # --- 3) entrada de desinstalacao -------------------------------------------
 if (-not $SemRegistro) {
-    $chave = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoAgent"
+    $chave = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Climo"
     if (Test-Path $chave) {
         Remove-Item $chave -Recurse -Force
         Escrever "entrada de desinstalacao removida"

@@ -1,25 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="AutoAgent">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Climo">
   <defs>
     <linearGradient id="tile" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2C60FF"/>
-      <stop offset=".56" stop-color="#2E9AFF"/>
-      <stop offset="1" stop-color="#43E1FF"/>
+      <stop offset="0" stop-color="#0A5CFF"/>
+      <stop offset=".52" stop-color="#2596FF"/>
+      <stop offset="1" stop-color="#49D6FF"/>
     </linearGradient>
     <radialGradient id="shine" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(10 4) rotate(45) scale(48)">
       <stop stop-color="#FFF" stop-opacity=".35"/>
       <stop offset="1" stop-color="#FFF" stop-opacity="0"/>
     </radialGradient>
-    <clipPath id="tileClip">
-      <rect x="2" y="2" width="60" height="60" rx="17"/>
-    </clipPath>
+    <clipPath id="c"><rect x="2" y="2" width="60" height="60" rx="17"/></clipPath>
   </defs>
   <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#tile)"/>
-  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#shine)" clip-path="url(#tileClip)"/>
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="16.25" fill="none" stroke="#FFF" stroke-opacity=".3" stroke-width="1.5"/>
-  <g fill="none" stroke="#FFF" stroke-width="5.6" stroke-linecap="round">
-    <path d="M32 18.1 17.2 46.8"/>
-    <path d="M32 18.1 46.8 46.8"/>
-    <path d="M23.7 36.7h16.6"/>
-  </g>
-  <path d="M50.5 9.9c.4 2.8 1.4 3.8 4.2 4.2-2.8.4-3.8 1.4-4.2 4.2-.4-2.8-1.4-3.8-4.2-4.2 2.8-.4 3.8-1.4 4.2-4.2Z" fill="#FFF"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#shine)" clip-path="url(#c)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="16.25" fill="none" stroke="#FFF" stroke-opacity=".28" stroke-width="1.5"/>
+  <path d="M46.1 26.9 A 15 15 0 1 0 46.1 37.1" fill="none" stroke="#FFF" stroke-width="6.8" stroke-linecap="round"/>
+  <path d="M50.5 8.9c.5 3.2 1.7 4.4 4.9 4.9-3.2.5-4.4 1.7-4.9 4.9-.5-3.2-1.7-4.4-4.9-4.9 3.2-.5 4.4-1.7 4.9-4.9Z" fill="#FFF"/>
 </svg>

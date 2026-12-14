@@ -25,7 +25,7 @@
 
   /* Mobile navigation ------------------------------------------------------- */
 
-  var navToggle = document.querySelector(".nav-toggle");
+  var navToggle = document.querySelector(".menu-toggle");
   var nav = document.getElementById("site-nav");
 
   if (navToggle && nav) {
@@ -141,7 +141,6 @@
     var demoStatus = demo.querySelector("[data-demo-status]");
     var demoCount = demo.querySelector("[data-demo-count]");
     var demoTime = demo.querySelector("[data-demo-time]");
-    var demosToast = demo.querySelector("[data-demo-toast]");
     var totalSteps = steps.length;
     var statusByStep = ["planejando", "executando", "executando", "finalizando"];
     var stepDurations = [1400, 1600, 1900, 1600];
@@ -168,7 +167,6 @@
       if (demoStatus) demoStatus.textContent = statusByStep[0];
       if (demoCount) demoCount.textContent = "0 de " + totalSteps + " etapas";
       if (demoTime) demoTime.textContent = "—";
-      if (demosToast) demosToast.classList.add("is-hidden");
     };
 
     var completeDemo = function () {
@@ -177,7 +175,6 @@
       if (demoStatus) demoStatus.textContent = "concluído";
       if (demoCount) demoCount.textContent = totalSteps + " de " + totalSteps + " etapas";
       if (demoTime) demoTime.textContent = "12,4 s";
-      if (demosToast) demosToast.classList.remove("is-hidden");
     };
 
     var runDemo = async function () {
@@ -200,7 +197,6 @@
       }
     };
 
-    if (demosToast) demosToast.classList.add("is-hidden");
     window.setTimeout(function () {
       runDemo();
     }, 1100);
@@ -208,7 +204,7 @@
 
   /* Copy buttons ------------------------------------------------------------ */
 
-  var copyButtons = document.querySelectorAll(".copy-button");
+  var copyButtons = document.querySelectorAll(".copy-btn");
 
   var fallbackCopy = function (text) {
     var area = document.createElement("textarea");
@@ -267,56 +263,4 @@
       }, 1800);
     });
   });
-
-  /* Gallery lightbox -------------------------------------------------------- */
-
-  var lightbox = document.getElementById("lightbox");
-  var lightboxImage = document.getElementById("lightbox-image");
-  var lightboxTitle = document.getElementById("lightbox-title");
-  var lightboxCaption = document.getElementById("lightbox-caption");
-  var lightboxClose = lightbox ? lightbox.querySelector(".lightbox-close") : null;
-
-  if (lightbox && lightboxImage) {
-    var openLightbox = function (button) {
-      var source = button.getAttribute("data-full");
-      if (!source) return;
-
-      if (typeof lightbox.showModal !== "function") {
-        window.open(source, "_blank", "noopener");
-        return;
-      }
-
-      var title = button.getAttribute("data-title") || "Imagem do AutoAgent";
-      var caption = button.getAttribute("data-caption") || "";
-
-      lightboxImage.setAttribute("src", source);
-      lightboxImage.setAttribute("alt", title);
-      if (lightboxTitle) lightboxTitle.textContent = title;
-      if (lightboxCaption) lightboxCaption.textContent = caption;
-
-      document.body.style.overflow = "hidden";
-      lightbox.showModal();
-    };
-
-    document.querySelectorAll(".gallery-open").forEach(function (button) {
-      button.addEventListener("click", function () {
-        openLightbox(button);
-      });
-    });
-
-    if (lightboxClose) {
-      lightboxClose.addEventListener("click", function () {
-        lightbox.close();
-      });
-    }
-
-    lightbox.addEventListener("click", function (event) {
-      if (event.target === lightbox) lightbox.close();
-    });
-
-    lightbox.addEventListener("close", function () {
-      document.body.style.overflow = "";
-      lightboxImage.setAttribute("src", "");
-    });
-  }
 })();

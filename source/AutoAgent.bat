@@ -1,6 +1,6 @@
-﻿@echo off
+@echo off
 REM ===========================================================================
-REM  AutoAgent - ponto de entrada UNICO do sistema
+REM  Climo (identificador interno: AutoAgent.bat) - ponto de entrada do sistema
 REM
 REM  Uso:
 REM    AutoAgent.bat            -> instala (se preciso) e inicia tudo
@@ -16,7 +16,7 @@ REM    6. confirma que subiu e registra tudo em logs\boot.log.
 REM ===========================================================================
 chcp 65001 >nul
 setlocal EnableExtensions
-title AutoAgent
+title Climo
 
 cd /d "%~dp0"
 set "RAIZ=%~dp0"
@@ -33,7 +33,7 @@ REM 1) Ambiente virtual / dependencias
 REM ---------------------------------------------------------------------------
 if not exist "%PY%" (
     echo.
-    echo   [AutoAgent] Primeira execucao: instalando o ambiente...
+    echo   [Climo] Primeira execucao: instalando o ambiente...
     echo              Isso leva alguns minutos. Detalhes em logs\boot.log
     call :instalar
     if not exist "%PY%" (
@@ -53,7 +53,7 @@ if not errorlevel 1 (
     call :logar "watcher ja estava em execucao"
     if not defined SILENCIOSO (
         echo.
-        echo   [AutoAgent] O sistema JA ESTA em execucao. Nada a fazer.
+        echo   [Climo] O sistema JA ESTA em execucao. Nada a fazer.
         echo   Status: type "%RAIZ%state\watcher_heartbeat.json"
         echo.
         ping -n 7 127.0.0.1 >nul
@@ -70,7 +70,7 @@ if not defined FILA set "FILA=%RAIZ%queue"
 
 if not exist "%FILA%" (
     call :logar "fila ausente no boot: %FILA% (aguardando)"
-    if not defined SILENCIOSO echo   [AutoAgent] Aguardando a pasta da fila sincronizar...
+    if not defined SILENCIOSO echo   [Climo] Aguardando a pasta da fila sincronizar...
     for /l %%i in (1,1,30) do (
         if exist "%FILA%" goto :fila_ok
         ping -n 3 127.0.0.1 >nul
@@ -83,8 +83,8 @@ REM ---------------------------------------------------------------------------
 REM 4) Watcher da fila
 REM ---------------------------------------------------------------------------
 call :logar "iniciando watcher (fila=%FILA%)"
-if not defined SILENCIOSO echo   [AutoAgent] Iniciando listener da fila: %FILA%
-start "AutoAgent - Listener" /min "%PY%" watcher.py
+if not defined SILENCIOSO echo   [Climo] Iniciando listener da fila: %FILA%
+start "Climo - Listener" /min "%PY%" watcher.py
 
 REM ---------------------------------------------------------------------------
 REM 5) Inbox HTTP (opcional)
@@ -94,8 +94,8 @@ if not errorlevel 1 (
     netstat -ano 2>nul | findstr ":8787" | findstr "LISTENING" >nul 2>&1
     if errorlevel 1 (
         call :logar "iniciando inbox HTTP na porta 8787"
-        if not defined SILENCIOSO echo   [AutoAgent] Iniciando inbox HTTP...
-        start "AutoAgent - Inbox" /min "%PY%" inbox_server.py
+        if not defined SILENCIOSO echo   [Climo] Iniciando inbox HTTP...
+        start "Climo - Inbox" /min "%PY%" inbox_server.py
     ) else (
         call :logar "inbox ja escutando na porta 8787"
     )
@@ -118,11 +118,11 @@ call :logar "watcher ativo e confirmado"
 if not defined SILENCIOSO (
     echo.
     echo   ============================================================
-    echo    AutoAgent em execucao.
+    echo    Climo em execucao.
     echo    Fila:     %FILA%
     echo    Heartbeat: state\watcher_heartbeat.json
     echo    Logs:      logs\autoagent.log
-    echo    Parar:     feche a janela "AutoAgent - Listener"
+    echo    Parar:     feche a janela "Climo - Listener"
     echo   ============================================================
     echo.
     ping -n 9 127.0.0.1 >nul

@@ -1,4 +1,7 @@
-# AutoAgent — Orquestração Autônoma Remota (JARVIS)
+# Climo (Auto Agent) — Orquestração Autônoma Remota (JARVIS)
+
+> **Nome comercial:** Climo. O identificador interno do pacote continua sendo
+> `autoagent` (e o launcher continua como `AutoAgent.bat`) por compatibilidade.
 
 > Ponte entre uma intenção em linguagem natural (celular/Gemini) e a execução
 > real no Windows: navegador, código, shell, **controle visual de qualquer app**,

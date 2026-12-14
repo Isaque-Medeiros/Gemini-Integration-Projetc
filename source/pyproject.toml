@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autoagent-jarvis"
-description = "Orquestração autônoma remota (Cloud-to-Local AI Bridge) para Windows"
+description = "Climo (Auto Agent) — orquestração autônoma remota (Cloud-to-Local AI Bridge) para Windows"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }

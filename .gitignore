@@ -1,10 +1,19 @@
-# Arquivos locais de inspeção e build
+# Arquivos locais de inspeção, pesquisa e build
 /_build/
 /_inspect/
 /_source/
 /_test_install/
+/research/
 /source/dist/
 /AutoAgent-Setup-*.exe
+/Climo-Setup-*.exe
+
+# Dependencias de ferramentas e artefatos temporarios
+/tools/_pw/
+/tools/_npm-cache/
+/tools/_fonts/
+/tools/_cert/
+/tools/__pycache__/
 
 # Python
 __pycache__/

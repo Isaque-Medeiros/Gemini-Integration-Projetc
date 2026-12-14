@@ -1,23 +1,25 @@
-# AutoAgent
+# Climo — Auto Agent
 
 **Seu PC executa o que você descreve.**
 
 Site oficial e downloads: **https://isaque-medeiros.github.io/Gemini-Integration-Projetc/**
 
-[![AutoAgent — Seu PC executa o que você descreve](assets/og-image.png)](https://isaque-medeiros.github.io/Gemini-Integration-Projetc/)
+[![Climo — Seu PC executa o que você descreve](assets/og-image.png)](https://isaque-medeiros.github.io/Gemini-Integration-Projetc/)
 
-O AutoAgent é um agente autônomo para Windows que transforma ordens em linguagem natural em ações reais: navegador, controle visual de aplicativos, PowerShell, arquivos, captura de tela e relatórios com evidências.
+O **Climo** é um Auto Agent para Windows que transforma ordens em linguagem natural em ações reais: navegador, controle visual de aplicativos, PowerShell, arquivos, captura de tela e relatórios com evidências.
+
+> O nome comercial é **Climo**. Internamente, o pacote Python e alguns scripts mantêm o identificador `autoagent` / `AutoAgent.bat` por compatibilidade.
 
 ## Download
 
 | Artefato | Tamanho | SHA-256 |
 |---|---|---|
-| [Instalador para Windows](downloads/AutoAgent-Setup-3.1.0.exe) | 448 KB | `8639eea0778bfaf924f644d0dedb023019f0c995fcb6d0e0d0cfd6a2c5ac9e28` |
-| [Pacote portátil (.zip)](downloads/AutoAgent-3.1.0.zip) | 303 KB | `8df952a2e4ac7cee4c432d8d6014b27244d02719f00d7e98a94045ffbb4a42be` |
+| [Instalador para Windows](downloads/Climo-Setup-3.2.0.exe) | 432 KB | `8dd53e6f4c20a312c5cc9f94797eec6882240204ff47899026d07dc3bebb48d6` |
+| [Pacote portátil (.zip)](downloads/Climo-3.2.0.zip) | 292 KB | `0c649a666ae0c98cbd2c224e0ac75af62b97a51e41f8fa54462aa5bf8ff8bd8d` |
 
 O instalador é leve porque as dependências Python são baixadas no primeiro uso, dentro do ambiente virtual. Requisitos: Windows 10/11 de 64 bits e Python 3.11 ou superior com a opção **Add Python to PATH**.
 
-> **Assinatura de código:** o instalador identifica corretamente o fornecedor e o CNPJ nos metadados e no registro do Windows, mas esta build ainda não tem um certificado Authenticode. Por isso o Windows pode mostrar um aviso de segurança com “Fornecedor Desconhecido”. Esse aviso só deixa de aparecer com um certificado de assinatura de código confiável; os metadados de versão não substituem a assinatura.
+> **Assinatura de código:** o instalador identifica corretamente o fornecedor e o CNPJ nos metadados e no registro do Windows, mas esta build ainda não tem certificado Authenticode. Por isso o Windows pode exibir um aviso de segurança. Consulte [`docs/ASSINATURA.md`](docs/ASSINATURA.md).
 
 ## Publicação
 
@@ -28,7 +30,7 @@ O instalador é leve porque as dependências Python são baixadas no primeiro us
 - **Contato:** medeirosisaque765@gmail.com
 - **Contato profissional:** isaque.medeiros@ext.totvs.com.br
 
-O instalador grava no Windows os campos `Publisher`, `URLInfoAbout`, `URLUpdateInfo`, `HelpLink`, `Contact`, `Comments` e `DisplayIcon`. O executável também carrega versão, fornecedor, produto, copyright e ícone próprios.
+O instalador grava no Windows os campos `Publisher`, `URLInfoAbout`, `URLUpdateInfo`, `HelpLink`, `Contact`, `Comments` e `DisplayIcon`.
 
 ## Estrutura do repositório
 
@@ -37,14 +39,22 @@ O instalador grava no Windows os campos `Publisher`, `URLInfoAbout`, `URLUpdateI
 ├── index.html                 página oficial
 ├── assets/                    identidade visual, fontes, CSS, JS e prévias
 ├── downloads/                 instalador e pacote portátil publicados
-└── source/                    código-fonte do AutoAgent 3.1.0
+├── docs/                      documentação de desenvolvimento, melhorias e assinatura
+├── tools/                     scripts de geração de marca/prévias e de assinatura
+└── source/                    código-fonte do Climo 3.2.0
     ├── autoagent/             núcleo, tarefas e integrações
     ├── installer/             instalador PowerShell, launcher .NET e build
     ├── docs/                  documentação de arquitetura
     └── exemplos/              ordens e configurações de exemplo
 ```
 
-A documentação técnica completa do AutoAgent está em [`source/README.md`](source/README.md).
+A documentação técnica completa do Climo está em [`source/README.md`](source/README.md).
+
+## Documentação
+
+- [`docs/DESENVOLVIMENTO.md`](docs/DESENVOLVIMENTO.md) — guia de desenvolvimento do site e do executável.
+- [`docs/MELHORIAS.md`](docs/MELHORIAS.md) — registro de todas as melhorias.
+- [`docs/ASSINATURA.md`](docs/ASSINATURA.md) — como obter e aplicar a assinatura de código.
 
 ## Compilar novamente
 
@@ -56,9 +66,9 @@ python source\installer\build_exe.py
 
 O comando gera os artefatos em `source\dist`:
 
-- `AutoAgent-3.1.0\` — pacote extraído;
-- `AutoAgent-3.1.0.zip` — pacote portátil;
-- `AutoAgent-Setup-3.1.0.exe` — launcher .NET com o pacote embutido.
+- `Climo-3.2.0\` — pacote extraído;
+- `Climo-3.2.0.zip` — pacote portátil;
+- `Climo-Setup-3.2.0.exe` — launcher .NET com o pacote embutido.
 
 Depois de compilar, copie os dois arquivos publicados para `downloads/` e atualize os tamanhos e hashes em `index.html` e neste README. Para testar o site localmente:
 
@@ -68,18 +78,10 @@ python -m http.server 8080
 
 Abra `http://localhost:8080`.
 
-## Assinar o instalador
+## Assinatura de código
 
-Para distribuir sem o alerta de “Fornecedor Desconhecido”, obtenha um certificado de assinatura de código (OV/EV) emitido por uma autoridade certificadora confiável, no nome/CNPJ do fornecedor, e assine o `.exe` com timestamp:
-
-```powershell
-signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-  /f certificado.pfx /p "SENHA_DO_CERTIFICADO" `
-  downloads\AutoAgent-Setup-3.1.0.exe
-```
-
-Certificados atuais também podem exigir token/HSM ou assinatura em nuvem, como o Azure Trusted Signing. Depois de assinar, confira com `Get-AuthenticodeSignature` e publique os novos hashes.
+Para distribuir sem o alerta de “Fornecedor Desconhecido”, obtenha um certificado de assinatura de código (OV/EV) ou use Azure Trusted Signing. O guia completo está em [`docs/ASSINATURA.md`](docs/ASSINATURA.md).
 
 ## Licença
 
-AutoAgent é um projeto proprietário de Isaque de Medeiros Pinto. O código-fonte é disponibilizado para auditoria e transparência; não há licença de código aberto associada.
+Climo é um projeto proprietário de Isaque de Medeiros Pinto. O código-fonte é disponibilizado para auditoria e transparência; não há licença de código aberto associada.

@@ -1,13 +1,13 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AutoAgent — Seu PC executa o que você descreve</title>
-  <meta name="description" content="AutoAgent 3.1.0 é um agente autônomo para Windows que navega, opera aplicativos, mexe nos arquivos e entrega relatórios a partir de ordens em linguagem natural. Download do instalador por Isaque de Medeiros Pinto.">
+  <title>Climo — Seu PC executa o que você descreve</title>
+  <meta name="description" content="Climo é um Auto Agent para Windows: navega, opera aplicativos, organiza arquivos e entrega relatórios a partir de ordens em linguagem natural. Baixe o instalador.">
   <meta name="author" content="Isaque de Medeiros Pinto">
-  <meta name="theme-color" content="#05070d">
-  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a5cff">
+  <meta name="color-scheme" content="light">
   <meta name="robots" content="index,follow">
   <link rel="canonical" href="https://isaque-medeiros.github.io/Gemini-Integration-Projetc/">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
@@ -16,17 +16,17 @@
 
   <meta property="og:type" content="website">
   <meta property="og:locale" content="pt_BR">
-  <meta property="og:site_name" content="AutoAgent">
-  <meta property="og:title" content="AutoAgent — Seu PC executa o que você descreve">
-  <meta property="og:description" content="Um agente autônomo para Windows. Navegador, controle visual, terminal, arquivos e relatórios a partir de uma ordem em linguagem natural.">
+  <meta property="og:site_name" content="Climo">
+  <meta property="og:title" content="Climo — Seu PC executa o que você descreve">
+  <meta property="og:description" content="Auto Agent para Windows: navegador, controle visual, terminal, arquivos e relatórios a partir de uma ordem em linguagem natural.">
   <meta property="og:url" content="https://isaque-medeiros.github.io/Gemini-Integration-Projetc/">
   <meta property="og:image" content="https://isaque-medeiros.github.io/Gemini-Integration-Projetc/assets/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="AutoAgent: seu PC executa o que você descreve.">
+  <meta property="og:image:alt" content="Climo: seu PC executa o que você descreve.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="AutoAgent — Seu PC executa o que você descreve">
-  <meta name="twitter:description" content="Agente autônomo para Windows. Navegador, controle visual, terminal, arquivos e relatórios.">
+  <meta name="twitter:title" content="Climo — Seu PC executa o que você descreve">
+  <meta name="twitter:description" content="Auto Agent para Windows: navegador, controle visual, terminal, arquivos e relatórios.">
   <meta name="twitter:image" content="https://isaque-medeiros.github.io/Gemini-Integration-Projetc/assets/og-image.png">
 
   <link rel="stylesheet" href="assets/styles.css">
@@ -41,7 +41,7 @@
         "@type": "WebSite",
         "@id": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/#website",
         "url": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/",
-        "name": "AutoAgent",
+        "name": "Climo",
         "inLanguage": "pt-BR"
       },
       {
@@ -55,13 +55,13 @@
       {
         "@type": "SoftwareApplication",
         "@id": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/#app",
-        "name": "AutoAgent",
+        "name": "Climo",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows 10, Windows 11",
-        "softwareVersion": "3.1.0",
-        "description": "Agente autônomo para Windows com navegador, controle visual, PowerShell, captura de mídia, contas Google e relatórios de execução.",
+        "softwareVersion": "3.2.0",
+        "description": "Auto Agent para Windows com navegador, controle visual, PowerShell, captura de mídia, contas Google e relatórios de execução.",
         "url": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/",
-        "downloadUrl": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/downloads/AutoAgent-Setup-3.1.0.exe",
+        "downloadUrl": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/downloads/Climo-Setup-3.2.0.exe",
         "screenshot": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/assets/preview-installer.webp",
         "author": {"@id": "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/#isaaque"},
         "publisher": {
@@ -100,6 +100,9 @@
     </symbol>
     <symbol id="i-check" viewBox="0 0 24 24">
       <path d="m5 12.5 4.2 4.2L19 7"/>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18"/>
     </symbol>
     <symbol id="i-lock" viewBox="0 0 24 24">
       <rect x="5" y="10" width="14" height="10" rx="2"/>
@@ -173,17 +176,15 @@
     </symbol>
   </svg>
 
-  <div class="site-bg" aria-hidden="true"></div>
-
   <header class="site-header" id="topo">
     <div class="container header-inner">
-      <a class="brand" href="#inicio" aria-label="AutoAgent — voltar ao início">
+      <a class="brand" href="#inicio" aria-label="Climo — voltar ao início">
         <img class="brand-mark" src="assets/logo-mark.svg" width="38" height="38" alt="">
-        <span class="brand-word">Auto<span class="brand-accent">Agent</span></span>
-        <span class="brand-version">3.1</span>
+        <span class="brand-word">Climo<span class="brand-dot">.</span></span>
+        <span class="brand-version">3.2</span>
       </a>
 
-      <button class="nav-toggle" type="button" aria-label="Abrir menu" aria-controls="site-nav" aria-expanded="false">
+      <button class="menu-toggle" type="button" aria-label="Abrir menu" aria-controls="site-nav" aria-expanded="false">
         <svg class="icon icon-menu" aria-hidden="true"><use href="#i-menu"/></svg>
         <svg class="icon icon-close" aria-hidden="true"><use href="#i-close"/></svg>
       </button>
@@ -191,78 +192,77 @@
       <nav class="site-nav" id="site-nav" aria-label="Navegação principal">
         <a href="#recursos">Recursos</a>
         <a href="#como-funciona">Como funciona</a>
-        <a href="#galeria">Por dentro</a>
+        <a href="#demo">Por dentro</a>
+        <a href="#seguranca">Segurança</a>
         <a href="#download">Download</a>
         <a href="#faq">FAQ</a>
-        <a class="nav-github" href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc" target="_blank" rel="noopener noreferrer">
-          <svg class="icon icon--solid" aria-hidden="true"><use href="#i-github"/></svg>
-          GitHub
-        </a>
-        <a class="button button-primary button-small" href="#download">Baixar agora</a>
+        <div class="nav-cta">
+          <a class="nav-github" href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc" target="_blank" rel="noopener noreferrer">
+            <svg class="icon icon--solid" aria-hidden="true"><use href="#i-github"/></svg>
+          </a>
+          <a class="btn btn-primary btn-small" href="#download">Baixar grátis</a>
+        </div>
       </nav>
     </div>
   </header>
 
   <main id="conteudo">
     <section class="hero" id="inicio">
-      <div class="container hero-grid">
-        <div class="hero-copy reveal">
-          <a class="eyebrow" href="#download">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            AutoAgent 3.1 <span aria-hidden="true">·</span> agente autônomo para Windows
-            <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
-          </a>
+      <div class="container">
+        <div class="hero-card">
+          <div class="hero-copy reveal">
+            <span class="hero-eyebrow">
+              <span class="pulse" aria-hidden="true"></span>
+              Climo 3.2 · Auto Agent para Windows
+            </span>
 
-          <h1>
-            <span class="line">Seu PC executa</span>
-            <span class="line">o que você <span class="grad">descreve.</span></span>
-          </h1>
+            <h1>
+              <span class="line">Seu PC executa</span>
+              <span class="line">o que você descreve.</span>
+            </h1>
 
-          <p class="lead">
-            Um agente que navega, opera aplicativos, mexe nos arquivos e entrega relatórios.
-            Tudo a partir de uma ordem em linguagem natural, no seu Windows.
-          </p>
+            <p class="hero-lead">
+              O Climo navega, opera aplicativos, organiza arquivos e entrega relatórios —
+              a partir de uma ordem em linguagem natural, no seu Windows.
+            </p>
 
-          <div class="hero-actions">
-            <a class="button button-primary button-large" href="downloads/AutoAgent-Setup-3.1.0.exe" download>
-              <svg class="icon icon--solid" aria-hidden="true"><use href="#i-windows"/></svg>
-              Baixar para Windows
-              <span class="button-light">448 KB</span>
-            </a>
-            <a class="button button-ghost button-large" href="#galeria">
-              Ver por dentro
-              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
-            </a>
+            <div class="hero-actions">
+              <a class="btn btn-white btn-large" href="downloads/Climo-Setup-3.2.0.exe" download>
+                <svg class="icon icon--solid" aria-hidden="true"><use href="#i-windows"/></svg>
+                Baixar para Windows
+                <span class="btn-light">432 KB</span>
+              </a>
+              <a class="btn btn-outline-white btn-large" href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc" target="_blank" rel="noopener noreferrer">
+                <svg class="icon icon--solid" aria-hidden="true"><use href="#i-github"/></svg>
+                Ver no GitHub
+              </a>
+            </div>
+
+            <ul class="hero-points" aria-label="Requisitos e características">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Windows 10/11</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Python 3.11+</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Sem administrador</li>
+            </ul>
+
+            <div class="hero-meta">
+              <span><strong>v3.2.0</strong> · publicado por Isaque de Medeiros Pinto</span>
+              <a href="downloads/Climo-3.2.0.zip" download>Baixar pacote portátil</a>
+            </div>
           </div>
 
-          <ul class="hero-points" aria-label="Requisitos e características">
-            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Windows 10/11</li>
-            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Python 3.11+</li>
-            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Sem administrador</li>
-          </ul>
-
-          <div class="hero-meta">
-            <span><strong>v3.1.0</strong> · build de dezembro de 2026</span>
-            <a href="downloads/AutoAgent-3.1.0.zip" download>Baixar pacote .zip</a>
-          </div>
-        </div>
-
-        <div class="hero-visual reveal delay-1">
-          <div class="hero-stage" role="img" aria-label="Demonstração ilustrativa: o AutoAgent recebe uma ordem, executa etapas no Windows e salva um relatório de execução." data-demo>
-            <div class="stage-orbit" aria-hidden="true"></div>
-
-            <div class="agent-window" aria-hidden="true">
-              <div class="agent-topbar">
-                <span class="window-dots"><i></i><i></i><i></i></span>
-                <span class="agent-title">
-                  <img src="assets/logo-mark.svg" width="19" height="19" alt="">
-                  AutoAgent <em>console</em>
+          <div class="hero-visual reveal delay-1">
+            <div class="demo-panel" role="img" aria-label="Demonstração ilustrativa: o Climo executa uma ordem no Windows e salva um relatório." data-demo>
+              <div class="demo-topbar" aria-hidden="true">
+                <span class="demo-dots"><i></i><i></i><i></i></span>
+                <span class="demo-title">
+                  <img src="assets/logo-mark.svg" width="20" height="20" alt="">
+                  Climo <em>console</em>
                 </span>
-                <span class="live-badge"><i></i> EXECUÇÃO LOCAL</span>
+                <span class="demo-live"><i></i> EXECUÇÃO LOCAL</span>
               </div>
 
-              <div class="agent-body">
-                <div class="demo-kicker-row">
+              <div class="demo-body" aria-hidden="true">
+                <div class="demo-pillrow">
                   <span class="pill pill--blue">Ordem recebida</span>
                   <span class="pill">triagem_downloads.json</span>
                 </div>
@@ -313,28 +313,17 @@
                   </div>
                 </div>
 
-                <div class="agent-footer">
+                <div class="demo-foot">
                   <span><svg class="icon"><use href="#i-lock"/></svg> Execução local</span>
                   <span>DeepSeek ou Ollama</span>
                 </div>
               </div>
             </div>
-
-            <div class="report-toast" data-demo-toast aria-hidden="true">
-              <span class="toast-icon"><svg class="icon"><use href="#i-check"/></svg></span>
-              <span>
-                <strong>Relatório salvo</strong>
-                <small>relatorio_triagem_downloads.md</small>
-              </span>
-            </div>
-
             <span class="demo-caption" aria-hidden="true">Demonstração ilustrativa da experiência</span>
           </div>
         </div>
-      </div>
 
-      <div class="container">
-        <div class="stats-strip reveal delay-1" aria-label="Números da versão 3.1.0">
+        <div class="stats reveal delay-1" aria-label="Números da versão 3.2.0">
           <div class="stat">
             <span class="stat-value" data-count="11">11</span>
             <span class="stat-label">tipos de tarefa</span>
@@ -348,11 +337,44 @@
             <span class="stat-label">modelos de IA</span>
           </div>
           <div class="stat">
-            <span class="stat-value" data-count="0">0</span>
-            <span class="stat-label">privilégios de administrador</span>
+            <span class="stat-value" data-count="1">1</span>
+            <span class="stat-label">clique para instalar</span>
           </div>
         </div>
-        <p class="stats-note">Inventário da versão 3.1.0 do AutoAgent.</p>
+        <p class="stats-note">Inventário da versão 3.2.0 do Climo.</p>
+      </div>
+    </section>
+
+    <section class="section section--soft" id="problema">
+      <div class="container">
+        <header class="section-head section-head--center reveal">
+          <span class="kicker">por que o Climo</span>
+          <h2>Seu computador não se opera sozinho. O Climo, sim.</h2>
+          <p>Enquanto você clica, ele executa. O Climo transforma uma intenção em ação real no Windows.</p>
+        </header>
+
+        <div class="compare-grid">
+          <article class="compare-card compare-card--bad reveal">
+            <h3>Sem o Climo</h3>
+            <p>Tudo depende de você, uma tarefa por vez.</p>
+            <ul class="compare-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> Abrir, digitar e clicar manualmente.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> Trocas constantes entre navegador, planilhas e aplicativos.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> Sem evidência do que foi feito.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg> Tarefas repetitivas consomem o seu tempo.</li>
+            </ul>
+          </article>
+          <article class="compare-card compare-card--good reveal delay-1">
+            <h3>Com o Climo</h3>
+            <p>Você descreve o objetivo e ele executa do início ao fim.</p>
+            <ul class="compare-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Navega, opera aplicativos e mexe nos arquivos.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Orquestra navegador, shell e desktop no mesmo fluxo.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Devolve relatório, print e vídeo como evidência.</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg> Reaproveita caminhos determinísticos e economiza tokens.</li>
+            </ul>
+          </article>
+        </div>
       </div>
     </section>
 
@@ -360,291 +382,163 @@
       <div class="container">
         <header class="section-head reveal">
           <span class="kicker">capacidades</span>
-          <h2>Um agente que age. <span class="muted">Não só responde.</span></h2>
-          <p>Controle visual, navegador, terminal, arquivos e relatórios — tudo orquestrado no mesmo fluxo, com o modelo que você escolher.</p>
+          <h2>O que o Climo pode fazer por você?</h2>
+          <p>Um agente para todo o Windows — do navegador ao terminal, dos arquivos aos relatórios.</p>
         </header>
 
         <div class="feature-grid">
-          <article class="feature-card feature-large reveal">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg></span>
-              <span class="feature-tag">modo visual</span>
-            </div>
-            <h3>Controle visual de qualquer aplicativo</h3>
-            <p>UIA + OCR + fallback por coordenadas: clique por texto, use atalhos, arraste, preencha campos e opere programas que não têm API.</p>
-            <div class="feature-visual">
-              <div class="mini-window">
-                <div class="mini-window-bar">
-                  <span class="window-dots"><i></i><i></i><i></i></span>
-                  janela do aplicativo
-                </div>
-                <div class="mini-window-body">
-                  <div class="mini-row">
-                    <span class="mini-index">1</span>
-                    <span>Campo de busca</span>
-                    <span class="mini-type">Edit</span>
-                  </div>
-                  <div class="mini-row">
-                    <span class="mini-index">2</span>
-                    <span>Botão Exportar</span>
-                    <span class="mini-type">Button</span>
-                  </div>
-                  <div class="mini-row">
-                    <span class="mini-index">3</span>
-                    <span>Menu Arquivo</span>
-                    <span class="mini-type">Menu</span>
-                  </div>
-                </div>
-              </div>
-              <span class="mini-float"><svg class="icon"><use href="#i-cursor"/></svg> alvo localizado</span>
-            </div>
-          </article>
-
-          <article class="feature-card feature-browser reveal delay-1">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg></span>
-              <span class="feature-tag">Playwright</span>
-            </div>
+          <article class="feature-card reveal">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg></span>
             <h3>Navegador autônomo</h3>
-            <p>Pesquisa, preenche formulários, extrai dados e envia mensagens operando o DOM — sem depender de coordenadas da tela.</p>
-            <div class="feature-visual">
-              <div class="browser-bar">
-                <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
-                exemplo.com/painel
-              </div>
-              <div class="browser-chips">
-                <span class="action-chip"><b>goto</b> abrir</span>
-                <span class="action-chip"><b>click</b> clicar</span>
-                <span class="action-chip"><b>extract</b> extrair</span>
-              </div>
-            </div>
+            <p>Pesquisa, preenche formulários e extrai dados operando o DOM com Playwright.</p>
           </article>
-
-          <article class="feature-card feature-small reveal">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span>
-              <span class="feature-tag">system_shell</span>
-            </div>
+          <article class="feature-card reveal delay-1">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg></span>
+            <h3>Controle visual de aplicativos</h3>
+            <p>UIA + OCR para clicar, digitar, arrastar e operar qualquer programa nativo.</p>
+          </article>
+          <article class="feature-card reveal delay-2">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span>
             <h3>PowerShell de verdade</h3>
-            <p>Comandos e ações de GUI para automações de sistema, com a saída capturada no relatório.</p>
+            <p>Comandos e ações de GUI para automações de sistema, com saída no relatório.</p>
           </article>
-
-          <article class="feature-card feature-small reveal delay-1">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></span>
-              <span class="feature-tag">captura_midia</span>
-            </div>
+          <article class="feature-card reveal">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></span>
             <h3>Evidências em imagem e vídeo</h3>
-            <p>Prints otimizados, gravação .mp4 e envio opcional pelo WhatsApp.</p>
+            <p>Prints otimizados e gravação .mp4, com entrega opcional pelo WhatsApp.</p>
           </article>
-
-          <article class="feature-card feature-small reveal delay-2">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span>
-              <span class="feature-tag">multi-contas</span>
-            </div>
+          <article class="feature-card reveal delay-1">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span>
             <h3>Contas Google</h3>
             <p>Perfis do Chrome, credenciais no cofre do Windows e ponte para 2FA.</p>
           </article>
-
-          <article class="feature-card feature-small reveal">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></span>
-              <span class="feature-tag">system_guardian</span>
-            </div>
+          <article class="feature-card reveal delay-2">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></span>
             <h3>Guardião do sistema</h3>
-            <p>Apps, processos travados, conexões, Defender e auditoria de assinaturas digitais.</p>
+            <p>Apps, processos travados, conexões, Defender e auditoria de assinaturas.</p>
           </article>
-
-          <article class="feature-card feature-small reveal delay-1">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span>
-              <span class="feature-tag">code + docs</span>
-            </div>
+          <article class="feature-card reveal">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span>
             <h3>Código e documentos</h3>
             <p>Gera e executa scripts, roda projetos e monta arquivos .docx.</p>
           </article>
-
-          <article class="feature-card feature-small reveal delay-2">
-            <div class="feature-head">
-              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
-              <span class="feature-tag">Drive / HTTP</span>
-            </div>
+          <article class="feature-card reveal delay-1">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
             <h3>Ordens remotas, resultados locais</h3>
-            <p>Deixe o agente observando uma pasta do Google Drive. Envie o JSON pelo celular e receba um relatório .md.</p>
-          </article>
-
-          <article class="feature-card feature-wide reveal">
-            <div>
-              <div class="feature-head">
-                <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-coins"/></svg></span>
-                <span class="feature-tag">token_optimizer</span>
-              </div>
-              <h3>Menos tokens, mais execução.</h3>
-              <p>O roteador evita chamadas de IA quando o caminho é determinístico e só aciona o modelo quando realmente precisa.</p>
-              <div class="feature-note">
-                Números de benchmark do projeto.
-                <a href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc/blob/main/source/README.md" target="_blank" rel="noopener noreferrer">Ler o README</a>
-              </div>
-            </div>
-            <div class="token-metrics">
-              <div class="token-metric">
-                <span class="token-value">−370</span>
-                <span class="token-label">tokens por chamada no prompt do modo visual</span>
-              </div>
-              <div class="token-metric">
-                <span class="token-value accent">45%</span>
-                <span class="token-label">de reaproveitamento de cache no teste documentado</span>
-              </div>
-              <div class="token-metric">
-                <span class="token-value">0</span>
-                <span class="token-label">chamadas de IA em passos determinísticos</span>
-              </div>
-            </div>
+            <p>Fila no Google Drive ou inbox HTTP: envie o JSON pelo celular e receba o .md.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <section class="section" id="como-funciona">
+    <section class="section section--soft" id="como-funciona">
       <div class="container">
         <header class="section-head reveal">
           <span class="kicker">como funciona</span>
-          <h2>Da intenção ao relatório. <span class="muted">Sem caixa-preta.</span></h2>
-          <p>Você escreve a ordem em português. O AutoAgent escolhe o caminho mais barato para cada parte e deixa tudo documentado.</p>
+          <h2>Do pedido ao relatório em 4 etapas.</h2>
+          <p>Sem caixa-preta: cada etapa é decidida e documentada no seu Windows.</p>
         </header>
 
-        <div class="flow-grid">
-          <article class="flow-card reveal">
-            <div class="flow-step"><span>Etapa 01</span><strong>você</strong></div>
-            <h3>Descreva o que precisa.</h3>
-            <p>Pelo PC, por uma pasta do Google Drive ou pelo inbox HTTP. A ordem vira um JSON simples.</p>
-            <div class="flow-visual">
-              <div class="code-window">
-                <div class="code-window-head">
-                  <span class="code-file">
-                    <svg class="icon" aria-hidden="true"><use href="#i-file-text"/></svg>
-                    ordem.json
-                  </span>
-                  <button class="copy-button" type="button" data-copy-target="codigo-ordem" aria-label="Copiar exemplo de ordem JSON">
-                    <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
-                    <span class="copy-label">Copiar</span>
-                  </button>
-                </div>
-<pre class="code-block"><code id="codigo-ordem">{
-  <span class="tok-key">"id"</span><span class="tok-pun">:</span> <span class="tok-str">"triagem_downloads"</span><span class="tok-pun">,</span>
-  <span class="tok-key">"tipo"</span><span class="tok-pun">:</span> <span class="tok-str">"desktop_jarvis"</span><span class="tok-pun">,</span>
-  <span class="tok-key">"modelo"</span><span class="tok-pun">:</span> <span class="tok-str">"deepseek-api"</span><span class="tok-pun">,</span>
-  <span class="tok-key">"modo_economia"</span><span class="tok-pun">:</span> <span class="tok-bool">true</span><span class="tok-pun">,</span>
-  <span class="tok-key">"max_steps"</span><span class="tok-pun">:</span> <span class="tok-num">8</span><span class="tok-pun">,</span>
-  <span class="tok-key">"instrucao"</span><span class="tok-pun">:</span> <span class="tok-str">"Organize meus downloads."</span>
-}</code></pre>
-              </div>
-            </div>
+        <div class="steps-grid">
+          <article class="step-card reveal">
+            <span class="step-num">1</span>
+            <h3>Descreva a tarefa</h3>
+            <p>Escreva em português o que precisa — ou envie um JSON pela fila.</p>
           </article>
-
-          <article class="flow-card reveal delay-1">
-            <div class="flow-step"><span>Etapa 02</span><strong>agente</strong></div>
-            <h3>Escolha o melhor caminho.</h3>
-            <p>O roteador decide entre ação determinística, navegador, desktop ou modelo local/nuvem. O que não precisa de IA não gasta tokens.</p>
-            <div class="flow-visual">
-              <div class="route-nodes">
-                <div class="route-node is-on">Ação determinística <small>0 chamadas</small></div>
-                <div class="route-node">Navegador Playwright <small>DOM</small></div>
-                <div class="route-node">Desktop UIA + OCR <small>visual</small></div>
-                <div class="route-node">DeepSeek ou Ollama <small>LLM</small></div>
-              </div>
-            </div>
+          <article class="step-card reveal delay-1">
+            <span class="step-num">2</span>
+            <h3>O Climo decide</h3>
+            <p>Escolhe o caminho mais barato: ação determinística, navegador, desktop ou modelo.</p>
           </article>
-
-          <article class="flow-card reveal delay-2">
-            <div class="flow-step"><span>Etapa 03</span><strong>saída</strong></div>
-            <h3>Receba o resultado com evidências.</h3>
-            <p>Relatório .md com status, detalhes e artefatos. Prints e vídeos ficam disponíveis para conferir o que aconteceu.</p>
-            <div class="flow-visual">
-              <div class="report-mini">
-                <div class="report-mini-head">
-                  <svg class="icon" aria-hidden="true"><use href="#i-file-text"/></svg>
-                  relatorio_triagem_downloads.md
-                </div>
-                <div class="report-mini-row"><span>SUCESSO</span><span>00:12</span></div>
-                <div class="report-mini-row"><span>6 pastas criadas</span><span>6/6</span></div>
-                <div class="report-mini-row"><span>relatório + print salvos</span><span>2 artefatos</span></div>
-              </div>
-            </div>
+          <article class="step-card reveal delay-2">
+            <span class="step-num">3</span>
+            <h3>Executa no Windows</h3>
+            <p>Opera aplicativos, navegador, shell e arquivos com verificação pós-ação.</p>
           </article>
-        </div>
-
-        <div class="callout reveal">
-          <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
-          <p><strong>Exposição controlada.</strong> O inbox HTTP é opcional. Para acessar de fora de casa, use Tailscale ou Cloudflare Tunnel — não exponha a porta 8787 diretamente na internet.</p>
+          <article class="step-card reveal delay-3">
+            <span class="step-num">4</span>
+            <h3>Você recebe o relatório</h3>
+            <p>Relatório .md com status, resumo, duração, custo e artefatos.</p>
+          </article>
         </div>
       </div>
     </section>
 
-    <section class="section" id="galeria">
+    <section class="section" id="demo">
       <div class="container">
         <header class="section-head reveal">
           <span class="kicker">por dentro</span>
-          <h2>Veja o AutoAgent em ação.</h2>
-          <p>O instalador real, o caminho de uma ordem e o tipo de relatório que fica na sua máquina.</p>
+          <h2>Veja o Climo em ação.</h2>
+          <p>A tela real do instalador e prévias ilustrativas do fluxo e do relatório.</p>
         </header>
 
         <div class="gallery-grid">
           <figure class="gallery-card reveal">
-            <button class="gallery-open" type="button" data-full="assets/preview-installer.webp" data-title="Instalador do AutoAgent" data-caption="Tela real do instalador 3.1.0, com fornecedor, CNPJ e contatos no rodapé." aria-label="Ampliar imagem do instalador do AutoAgent">
-              <img src="assets/preview-installer.webp" width="1440" height="900" loading="lazy" decoding="async" alt="Tela do instalador do AutoAgent com opções de instalação e os dados do fornecedor no rodapé">
-              <span class="gallery-zoom"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg> ampliar</span>
-            </button>
-            <figcaption class="gallery-body">
-              <span class="gallery-kind">Tela real</span>
+            <img src="assets/preview-installer.webp" width="1200" height="750" loading="lazy" decoding="async" alt="Tela do instalador do Climo com opções de instalação e dados do fornecedor">
+            <figcaption class="gallery-caption">
               <h3>Instalador em uma tela</h3>
-              <p>Escolha a pasta, os atalhos e a chave. O rodapé identifica o fornecedor, o CNPJ e o contato.</p>
+              <p>Escolha a pasta, os atalhos e a chave. O rodapé identifica fornecedor, CNPJ e contato.</p>
             </figcaption>
           </figure>
-
           <figure class="gallery-card reveal delay-1">
-            <button class="gallery-open" type="button" data-full="assets/preview-flow.webp" data-title="Da ordem ao relatório" data-caption="Prévia ilustrativa do fluxo: ordem JSON, roteamento e relatório com evidências." aria-label="Ampliar imagem do fluxo de execução">
-              <img src="assets/preview-flow.webp" width="1440" height="900" loading="lazy" decoding="async" alt="Prévia ilustrativa do fluxo do AutoAgent, da ordem JSON ao relatório">
-              <span class="gallery-zoom"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg> ampliar</span>
-            </button>
-            <figcaption class="gallery-body">
-              <span class="gallery-kind gallery-kind--illus">Fluxo ilustrativo</span>
+            <img src="assets/preview-flow.webp" width="1200" height="750" loading="lazy" decoding="async" alt="Prévia ilustrativa do fluxo do Climo, da ordem JSON ao relatório">
+            <figcaption class="gallery-caption">
               <h3>Da ordem ao relatório</h3>
               <p>Uma ordem .json vira execução local e volta como relatório Markdown com evidências.</p>
             </figcaption>
           </figure>
-
           <figure class="gallery-card reveal delay-2">
-            <button class="gallery-open" type="button" data-full="assets/preview-report.webp" data-title="Relatório de execução" data-caption="Prévia ilustrativa do formato de relatório: status, metadados, resumo e artefatos." aria-label="Ampliar imagem de um relatório de execução">
-              <img src="assets/preview-report.webp" width="1440" height="900" loading="lazy" decoding="async" alt="Prévia ilustrativa de um relatório Markdown do AutoAgent com status e artefatos">
-              <span class="gallery-zoom"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg> ampliar</span>
-            </button>
-            <figcaption class="gallery-body">
-              <span class="gallery-kind gallery-kind--illus">Saída ilustrativa</span>
-              <h3>Relatório com status e artefatos</h3>
-              <p>Status, duração, resumo, saída e artefatos ficam registrados em .md.</p>
+            <img src="assets/preview-report.webp" width="1200" height="750" loading="lazy" decoding="async" alt="Prévia ilustrativa de um relatório Markdown do Climo">
+            <figcaption class="gallery-caption">
+              <h3>Relatório com evidências</h3>
+              <p>Status, duração, resumo, saída e artefatos registrados em .md.</p>
             </figcaption>
           </figure>
         </div>
+        <p class="stats-note">A tela do instalador é real. As demais imagens são prévias ilustrativas do fluxo e do formato de saída.</p>
+      </div>
+    </section>
 
-        <p class="gallery-note">A tela do instalador é real. As demais imagens são prévias ilustrativas do fluxo e do formato de saída.</p>
+    <section class="section section--tint" id="seguranca">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">segurança</span>
+          <h2>Execução local. Seus dados ficam com você.</h2>
+          <p>O Climo roda na sua máquina e só conversa com os serviços que cada tarefa realmente exige.</p>
+        </header>
+
+        <div class="security-grid">
+          <article class="security-item reveal">
+            <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+            <h3>Roda na sua máquina</h3>
+            <p>Navegador, aplicativos e arquivos são operados localmente no seu Windows.</p>
+          </article>
+          <article class="security-item reveal delay-1">
+            <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
+            <h3>Chave no .env</h3>
+            <p>Sua chave de API fica no arquivo .env local, nunca embutida no instalador.</p>
+          </article>
+          <article class="security-item reveal delay-2">
+            <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+            <h3>Sem telemetria própria</h3>
+            <p>A página não usa cookies de análise. O pacote registra métricas locais.</p>
+          </article>
+          <article class="security-item reveal delay-3">
+            <svg class="icon" aria-hidden="true"><use href="#i-file-text"/></svg>
+            <h3>Relatórios com evidências</h3>
+            <p>Você confere status, saída e artefatos de cada ordem executada.</p>
+          </article>
+        </div>
       </div>
     </section>
 
     <section class="section" id="download">
       <div class="container">
-        <div class="download-head">
-          <header class="section-head reveal">
-            <span class="kicker">download</span>
-            <h2>Baixe e coloque<br>seu PC para trabalhar.</h2>
-            <p>O instalador é leve. As dependências Python são baixadas no primeiro uso do atalho, já dentro do ambiente virtual.</p>
-          </header>
-          <div class="download-stamp reveal delay-1">
-            <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
-            Build 3.1.0 · 14/12/2026
-          </div>
-        </div>
+        <header class="section-head section-head--center reveal">
+          <span class="kicker">download</span>
+          <h2>Baixe o Climo.</h2>
+          <p>O instalador é leve. As dependências Python são baixadas no primeiro uso do atalho.</p>
+        </header>
 
         <div class="download-grid">
           <article class="download-card download-card--primary reveal">
@@ -653,11 +547,11 @@
             <p>Uma tela, sem privilégio de administrador. Cria atalhos, prepara o .env e registra a desinstalação.</p>
             <div class="download-file">
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
-              <strong>AutoAgent-Setup-3.1.0.exe</strong>
-              <span>448 KB</span>
+              <strong>Climo-Setup-3.2.0.exe</strong>
+              <span>432 KB</span>
             </div>
             <div class="download-action">
-              <a class="button button-primary button-block button-large" href="downloads/AutoAgent-Setup-3.1.0.exe" download>
+              <a class="btn btn-primary btn-block btn-large" href="downloads/Climo-Setup-3.2.0.exe" download>
                 <svg class="icon icon--solid" aria-hidden="true"><use href="#i-windows"/></svg>
                 Baixar instalador
               </a>
@@ -673,11 +567,11 @@
             <p>Para quem prefere extrair, ler os scripts e rodar a instalação manualmente. O código do app está incluído.</p>
             <div class="download-file">
               <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
-              <strong>AutoAgent-3.1.0.zip</strong>
-              <span>303 KB</span>
+              <strong>Climo-3.2.0.zip</strong>
+              <span>292 KB</span>
             </div>
             <div class="download-action">
-              <a class="button button-ghost button-block button-large" href="downloads/AutoAgent-3.1.0.zip" download>
+              <a class="btn btn-ghost btn-block btn-large" href="downloads/Climo-3.2.0.zip" download>
                 <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
                 Baixar pacote .zip
               </a>
@@ -714,16 +608,16 @@
             <div class="hash-list">
               <div class="hash-row">
                 <span class="hash-name">Instalador</span>
-                <code class="hash-code" id="sha-exe">8639eea0778bfaf924f644d0dedb023019f0c995fcb6d0e0d0cfd6a2c5ac9e28</code>
-                <button class="copy-button" type="button" data-copy-target="sha-exe" aria-label="Copiar SHA-256 do instalador">
+                <code class="hash-code" id="sha-exe">8dd53e6f4c20a312c5cc9f94797eec6882240204ff47899026d07dc3bebb48d6</code>
+                <button class="copy-btn" type="button" data-copy-target="sha-exe" aria-label="Copiar SHA-256 do instalador">
                   <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
                   <span class="copy-label">Copiar</span>
                 </button>
               </div>
               <div class="hash-row">
                 <span class="hash-name">Pacote .zip</span>
-                <code class="hash-code" id="sha-zip">8df952a2e4ac7cee4c432d8d6014b27244d02719f00d7e98a94045ffbb4a42be</code>
-                <button class="copy-button" type="button" data-copy-target="sha-zip" aria-label="Copiar SHA-256 do pacote zip">
+                <code class="hash-code" id="sha-zip">0c649a666ae0c98cbd2c224e0ac75af62b97a51e41f8fa54462aa5bf8ff8bd8d</code>
+                <button class="copy-btn" type="button" data-copy-target="sha-zip" aria-label="Copiar SHA-256 do pacote zip">
                   <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
                   <span class="copy-label">Copiar</span>
                 </button>
@@ -731,14 +625,14 @@
             </div>
             <div class="signer-note">
               <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-              <p><strong>Transparência:</strong> esta build não possui certificado de assinatura de código (Authenticode). O Windows pode exibir uma confirmação extra; o SHA-256 permite verificar a integridade do arquivo.</p>
+              <p><strong>Transparência:</strong> esta build ainda não possui certificado de assinatura de código (Authenticode). O Windows pode exibir uma confirmação extra; o SHA-256 permite verificar a integridade do arquivo.</p>
             </div>
           </div>
 
           <div class="verify-card reveal delay-1">
             <h3>Fornecedor</h3>
-            <p>Quem publica e mantém o AutoAgent.</p>
-            <div class="publisher-facts publisher-facts--verify">
+            <p>Quem publica e mantém o Climo.</p>
+            <div class="publisher-facts" style="grid-template-columns:1fr">
               <div class="fact">
                 <span class="fact-label">Fornecedor</span>
                 <span class="fact-value">Isaque de Medeiros Pinto</span>
@@ -748,27 +642,21 @@
                 <span class="fact-value">69.410.752/0001-27</span>
               </div>
               <div class="fact">
-                <span class="fact-label">GitHub</span>
-                <span class="fact-value"><a href="https://github.com/Isaque-Medeiros" target="_blank" rel="noopener noreferrer">@Isaque-Medeiros</a></span>
-              </div>
-              <div class="fact">
                 <span class="fact-label">Contato</span>
                 <span class="fact-value"><a href="mailto:medeirosisaque765@gmail.com">medeirosisaque765@gmail.com</a></span>
               </div>
             </div>
-            <div class="publisher-line">
-              <a href="#fornecedor">Conhecer o fornecedor e os contatos</a>
-            </div>
+            <p class="publisher-line"><a href="#fornecedor">Conhecer o fornecedor e os contatos</a></p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="fornecedor">
+    <section class="section section--soft" id="fornecedor">
       <div class="container">
         <header class="section-head reveal">
           <span class="kicker">fornecedor</span>
-          <h2>Quem está por trás do AutoAgent.</h2>
+          <h2>Quem está por trás do Climo.</h2>
           <p>Projeto independente, com responsável técnico e comercial identificado.</p>
         </header>
 
@@ -776,7 +664,7 @@
           <div class="publisher-profile">
             <span class="avatar" aria-hidden="true">IM</span>
             <h2>Isaque de Medeiros Pinto</h2>
-            <p class="publisher-role">Desenvolvedor e fornecedor do AutoAgent. Automação de desktop, agentes locais e integrações no Windows.</p>
+            <p class="publisher-role">Desenvolvedor e fornecedor do Climo. Automação de desktop, agentes locais e integrações no Windows.</p>
             <a class="publisher-github" href="https://github.com/Isaque-Medeiros" target="_blank" rel="noopener noreferrer">
               <svg class="icon icon--solid" aria-hidden="true"><use href="#i-github"/></svg>
               @Isaque-Medeiros
@@ -785,7 +673,7 @@
 
           <div class="publisher-info">
             <p>
-              O AutoAgent nasceu para transformar pedidos em linguagem natural em ações reais no Windows — com controle,
+              O Climo nasceu para transformar pedidos em linguagem natural em ações reais no Windows — com controle,
               evidências e custo previsível. O projeto é mantido de forma independente, com código disponível no pacote
               e no GitHub.
             </p>
@@ -816,7 +704,6 @@
                 isaque.medeiros@ext.totvs.com.br
               </a>
             </div>
-
             <p class="publisher-line">Suporte, parcerias e assuntos de segurança.</p>
           </div>
         </div>
@@ -833,40 +720,40 @@
 
         <div class="faq-list">
           <details class="faq-item reveal" open>
-            <summary>O que o AutoAgent faz, na prática?</summary>
+            <summary>O que o Climo faz, na prática?</summary>
             <p>Ele recebe uma ordem em linguagem natural ou JSON, escolhe como executar e opera seu Windows: navegador, aplicativos, arquivos, PowerShell, captura de tela, documentos e contas Google. No fim, salva um relatório <code>.md</code> com status, saída e artefatos.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Preciso de Python instalado?</summary>
-            <p>Sim. O instalador não embute o Python; ele exige Python 3.11 ou superior no PATH. No primeiro uso, o atalho cria um ambiente virtual e instala as dependências. O instalador avisa se o Python não estiver disponível.</p>
+            <p>Sim. O instalador exige Python 3.11 ou superior no PATH. No primeiro uso, o atalho cria um ambiente virtual e instala as dependências.</p>
           </details>
           <details class="faq-item reveal">
             <summary>O computador precisa ficar ligado?</summary>
-            <p>Sim. O agente roda localmente no seu Windows, então o PC precisa estar ligado e com o watcher em execução. Ordens deixadas na fila são processadas quando ele volta a rodar.</p>
+            <p>Sim. O agente roda localmente no seu Windows. Ordens deixadas na fila são processadas quando ele volta a rodar.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Como envio ordens?</summary>
-            <p>Há três caminhos: um arquivo <code>.json</code> na pasta da fila, uma pasta sincronizada do Google Drive (com o Google Drive para Desktop) ou o inbox HTTP opcional. Para acesso fora da rede local, use Tailscale ou Cloudflare Tunnel.</p>
+            <p>Por um arquivo <code>.json</code> na pasta da fila, por uma pasta sincronizada do Google Drive ou pelo inbox HTTP opcional. Para acesso fora da rede local, use Tailscale ou Cloudflare Tunnel.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Funciona sem internet?</summary>
-            <p>Parcialmente. Com Ollama e modelos locais baixados, tarefas de sistema, arquivos e captura rodam offline. Navegação, WhatsApp Web e modelos em nuvem precisam de rede.</p>
+            <p>Parcialmente. Com Ollama e modelos locais, tarefas de sistema, arquivos e captura rodam offline. Navegação, WhatsApp Web e modelos em nuvem precisam de rede.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Onde ficam meus dados?</summary>
-            <p>No seu computador: <code>.env</code>, fila, logs, relatórios, prints e o perfil do Chrome. Esta página não usa cookies de análise. O conteúdo necessário de cada tarefa é enviado ao provedor do modelo que você escolher; com Ollama, o processamento fica local.</p>
+            <p>No seu computador: <code>.env</code>, fila, logs, relatórios, prints e o perfil do Chrome. Esta página não usa cookies de análise. O conteúdo necessário de cada tarefa é enviado ao provedor do modelo que você escolher.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Por que o Windows pode exibir “editor desconhecido”?</summary>
-            <p>Porque esta build é distribuída sem certificado de assinatura de código (Authenticode). Os metadados do instalador já identificam o fornecedor e o CNPJ, e o hash SHA-256 está publicado, mas o SmartScreen só deixa de alertar com um certificado confiável. Você pode conferir o arquivo e o código no GitHub antes de executar.</p>
+            <p>Porque esta build ainda é distribuída sem certificado de assinatura de código (Authenticode). Os metadados do instalador identificam o fornecedor e o CNPJ, mas o SmartScreen só deixa de alertar com um certificado confiável. O SHA-256 está publicado para conferência.</p>
           </details>
           <details class="faq-item reveal">
             <summary>O uso da API custa algo?</summary>
-            <p>Depende do provedor que você configurar. O AutoAgent mede tokens e custo por tarefa. Modelos locais via Ollama não fazem chamadas de API.</p>
+            <p>Depende do provedor configurado. O Climo mede tokens e custo por tarefa. Modelos locais via Ollama não fazem chamadas de API.</p>
           </details>
           <details class="faq-item reveal">
             <summary>Como desinstalo?</summary>
-            <p>Em Aplicativos e recursos do Windows, ou com <code>installer\Desinstalar.ps1</code>. Por padrão, seus dados — <code>.env</code>, fila, logs e projetos — são preservados; use <code>-RemoverDados</code> para apagar tudo.</p>
+            <p>Em Aplicativos e recursos do Windows, ou com <code>installer\Desinstalar.ps1</code>. Por padrão, seus dados são preservados; use <code>-RemoverDados</code> para apagar tudo.</p>
           </details>
         </div>
       </div>
@@ -877,11 +764,11 @@
     <div class="container">
       <div class="footer-grid">
         <div class="footer-brand">
-          <a class="brand" href="#inicio" aria-label="AutoAgent — voltar ao início">
+          <a class="brand" href="#inicio" aria-label="Climo — voltar ao início">
             <img class="brand-mark" src="assets/logo-mark.svg" width="38" height="38" alt="">
-            <span class="brand-word">Auto<span class="brand-accent">Agent</span></span>
+            <span class="brand-word">Climo<span class="brand-dot">.</span></span>
           </a>
-          <p>Agente autônomo para Windows. Controle visual, navegador, terminal, arquivos e relatórios em um único fluxo.</p>
+          <p>Auto Agent para Windows. Controle visual, navegador, terminal, arquivos e relatórios em um único fluxo.</p>
           <p class="footer-legal">Fornecedor: Isaque de Medeiros Pinto<br>CNPJ 69.410.752/0001-27</p>
         </div>
 
@@ -890,9 +777,9 @@
           <ul>
             <li><a href="#recursos">Recursos</a></li>
             <li><a href="#como-funciona">Como funciona</a></li>
-            <li><a href="#galeria">Por dentro</a></li>
+            <li><a href="#demo">Por dentro</a></li>
+            <li><a href="#seguranca">Segurança</a></li>
             <li><a href="#download">Download</a></li>
-            <li><a href="#faq">FAQ</a></li>
           </ul>
         </div>
 
@@ -927,19 +814,6 @@
       </div>
     </div>
   </footer>
-
-  <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
-    <div class="lightbox-inner">
-      <button class="lightbox-close" type="button" aria-label="Fechar imagem">
-        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-      </button>
-      <img id="lightbox-image" src="" alt="">
-      <p class="lightbox-caption">
-        <span class="lightbox-title" id="lightbox-title"></span>
-        <span id="lightbox-caption"></span>
-      </p>
-    </div>
-  </dialog>
 
   <div class="sr-only" id="live-region" aria-live="polite"></div>
 

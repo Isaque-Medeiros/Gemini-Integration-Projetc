@@ -1,11 +1,11 @@
 ; ===========================================================================
-;  AutoAgent - instalador classico (Inno Setup 6)
+;  Climo - instalador classico (Inno Setup 6)
 ;
 ;  Requer: winget install --id JRSoftware.InnoSetup
 ;  Build : installer\build.ps1 -Inno
 ;
-;  Gera dist\AutoAgent-Setup-<versao>.exe. A instalacao vai para
-;  %LOCALAPPDATA%\AutoAgent (sem admin) e o ambiente Python e criado no
+;  Gera dist\Climo-Setup-<versao>.exe. A instalacao vai para
+;  %LOCALAPPDATA%\Climo (sem admin) e o ambiente Python e criado no
 ;  primeiro uso pelo AutoAgent.bat.
 ;
 ;  ASCII de proposito: evita problema de codificacao em ambientes antigos.
@@ -19,7 +19,7 @@
   #define ORIGEM ".."
 #endif
 
-#define AppNome "AutoAgent"
+#define AppNome "Climo"
 #define AppEditor "Isaque de Medeiros Pinto"
 #define AppCNPJ "69.410.752/0001-27"
 #define AppSite "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/"
@@ -38,24 +38,24 @@ AppUpdatesURL={#AppGitHub}
 AppCopyright=Copyright (c) 2026 {#AppEditor} - CNPJ {#AppCNPJ}
 AppComments=Fornecedor: {#AppEditor} - CNPJ {#AppCNPJ}
 AppContact=medeirosisaque765@gmail.com
-SetupIconFile=AutoAgent.ico
+SetupIconFile=Climo.ico
 VersionInfoCompany={#AppEditor}
 VersionInfoDescription=Instalador do {#AppNome}
 VersionInfoProductName={#AppNome}
 VersionInfoProductVersion={#VERSAO}
 VersionInfoVersion={#VERSAO}
 VersionInfoCopyright=Copyright (c) 2026 {#AppEditor} - CNPJ {#AppCNPJ}
-DefaultDirName={localappdata}\AutoAgent
+DefaultDirName={localappdata}\Climo
 DefaultGroupName={#AppNome}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=AutoAgent-Setup-{#VERSAO}
+OutputBaseFilename=Climo-Setup-{#VERSAO}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\installer\AutoAgent.ico
-UninstallDisplayName={#AppNome} (Orquestrador Autonomo)
+UninstallDisplayIcon={app}\installer\Climo.ico
+UninstallDisplayName={#AppNome} (Auto Agent)
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
@@ -63,17 +63,17 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na Area de Trabalho"; GroupDescription: "Atalhos:"
-Name: "startupicon"; Description: "Iniciar o AutoAgent junto com o Windows"; GroupDescription: "Atalhos:"
+Name: "startupicon"; Description: "Iniciar o Climo junto com o Windows"; GroupDescription: "Atalhos:"
 
 [Files]
 Source: "{#ORIGEM}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autodesktop}\AutoAgent"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\installer\AutoAgent.ico"; IconIndex: 0; Tasks: desktopicon
-Name: "{userstartup}\AutoAgent"; Filename: "{app}\{#AppExe}"; Parameters: "/silent"; WorkingDir: "{app}"; IconFilename: "{app}\installer\AutoAgent.ico"; IconIndex: 0; Tasks: startupicon
+Name: "{autodesktop}\Climo"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\installer\Climo.ico"; IconIndex: 0; Tasks: desktopicon
+Name: "{userstartup}\Climo"; Filename: "{app}\{#AppExe}"; Parameters: "/silent"; WorkingDir: "{app}"; IconFilename: "{app}\installer\Climo.ico"; IconIndex: 0; Tasks: startupicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Abrir o AutoAgent agora"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Abrir o Climo agora"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\.env"; Description: "Editar a configuracao (.env)"; Flags: postinstall shellexec skipifsilent unchecked
 
 [UninstallRun]
@@ -100,7 +100,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
-  Exec('cmd.exe', '/c taskkill /IM python.exe /F /FI "WINDOWTITLE eq AutoAgent*"',
+  Exec('cmd.exe', '/c taskkill /IM python.exe /F /FI "WINDOWTITLE eq Climo*"',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

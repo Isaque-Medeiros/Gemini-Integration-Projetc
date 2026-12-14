@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    Monta o pacote distribuivel do AutoAgent (pasta + ZIP) e, opcionalmente, o
+    Monta o pacote distribuivel do Climo (pasta + ZIP) e, opcionalmente, o
     instalador .exe via Inno Setup.
 
 .DESCRIPTION
     Sempre gera:
-      dist\AutoAgent-<versao>\        pacote pronto para copiar/rodar
-      dist\AutoAgent-<versao>.zip     mesmo conteudo compactado
+      dist\Climo-<versao>\        pacote pronto para copiar/rodar
+      dist\Climo-<versao>.zip     mesmo conteudo compactado
 
     Com -Inno e o Inno Setup instalado (winget install JRSoftware.InnoSetup):
-      dist\AutoAgent-Setup-<versao>.exe
+      dist\Climo-Setup-<versao>.exe
 
     A versao vem de autoagent\__init__.py (fonte unica).
 
@@ -37,12 +37,12 @@ if (-not $achado) { Write-Host "  [ERRO] nao consegui ler a versao"; exit 1 }
 $versao = $achado.Matches[0].Groups[1].Value
 
 Write-Host ""
-Write-Host "  AutoAgent - build $versao" -ForegroundColor Cyan
+Write-Host "  Climo - build $versao" -ForegroundColor Cyan
 Write-Host ""
 
 # --- limpeza e copia --------------------------------------------------------
 $distBase = Join-Path $raiz "dist"
-$dist = Join-Path $distBase "AutoAgent-$versao"
+$dist = Join-Path $distBase "Climo-$versao"
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
@@ -71,7 +71,7 @@ $totalMb = [math]::Round(((Get-ChildItem $dist -Recurse -File | Measure-Object L
 Escrever "pacote montado: $dist ($totalMb MB)"
 
 # --- zip --------------------------------------------------------------------
-$zip = Join-Path $distBase "AutoAgent-$versao.zip"
+$zip = Join-Path $distBase "Climo-$versao.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip -CompressionLevel Optimal
 $zipMb = [math]::Round(((Get-Item $zip).Length / 1MB), 1)
@@ -98,7 +98,7 @@ if ($Inno) {
             Write-Host "  [ERRO] Inno Setup falhou (codigo $LASTEXITCODE)" -ForegroundColor Red
             exit 1
         }
-        Escrever "instalador: $distBase\AutoAgent-Setup-$versao.exe"
+        Escrever "instalador: $distBase\Climo-Setup-$versao.exe"
     } else {
         Write-Host "  [aviso] Inno Setup nao encontrado." -ForegroundColor Yellow
         Write-Host "          winget install --id JRSoftware.InnoSetup"

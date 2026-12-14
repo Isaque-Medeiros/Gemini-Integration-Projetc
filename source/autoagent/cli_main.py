@@ -569,7 +569,7 @@ def cmd_metricas(config: Config) -> int:
     from autoagent.llm import get_client
 
     print("=" * 66)
-    print(" AUTOAGENT - METRICAS")
+    print(" CLIMO - METRICAS")
     print("=" * 66)
 
     # 1) fila e watcher

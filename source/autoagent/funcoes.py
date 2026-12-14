@@ -144,7 +144,7 @@ def formatar() -> str:
     """Tabela legível para o console."""
     linhas = [
         "=" * 78,
-        " AUTOAGENT - FUNCOES DISPONIVEIS",
+        " CLIMO - FUNCOES DISPONIVEIS",
         "=" * 78,
         f" {len(FUNCOES)} tipos de tarefa | {len(ACOES_DESKTOP)} acoes desktop | "
         f"{len(ACOES_BROWSER)} acoes browser",

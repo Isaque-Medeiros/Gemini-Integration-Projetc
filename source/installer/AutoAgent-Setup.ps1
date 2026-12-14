@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Instalador grafico do AutoAgent (tela unica).
+    Instalador grafico do Climo (tela unica).
 
 .DESCRIPTION
     Janela unica com destino, opcoes, chave da API e log ao vivo. Por baixo ela
@@ -31,8 +31,8 @@ if (-not (Test-Path $Instalador)) {
 $RaizApp = if (Test-Path (Join-Path $Raiz "autoagent\config.py")) { $Raiz } else { Split-Path -Parent (Split-Path -Parent $Instalador) }
 
 if (-not $Destino) {
-    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "AutoAgent" }
-    else { $Destino = Join-Path $env:USERPROFILE "AutoAgent" }
+    if ($env:LOCALAPPDATA) { $Destino = Join-Path $env:LOCALAPPDATA "Climo" }
+    else { $Destino = Join-Path $env:USERPROFILE "Climo" }
 }
 
 # --------------------------------------------------------------------------- #
@@ -58,97 +58,143 @@ if ($SemTela) {
 }
 
 # --------------------------------------------------------------------------- #
-# Tela
+# Tela (tema claro)
 # --------------------------------------------------------------------------- #
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-
-$fonteTitulo = New-Object Drawing.Font("Segoe UI", 18, [Drawing.FontStyle]::Bold)
-$fonteSub = New-Object Drawing.Font("Segoe UI", 9)
-$fonteLabel = New-Object Drawing.Font("Segoe UI", 9)
-$fonteMono = New-Object Drawing.Font("Consolas", 8)
 
 $fornecedor = "Isaque de Medeiros Pinto"
 $cnpj = "69.410.752/0001-27"
 $githubPerfil = "https://github.com/Isaque-Medeiros"
 $contato = "medeirosisaque765@gmail.com"
-$iconeSetup = Join-Path $PSScriptRoot "AutoAgent.ico"
-$logoSetup = Join-Path $PSScriptRoot "AutoAgent-logo.png"
+$versaoTela = "3.2.0"
+$iconeSetup = Join-Path $PSScriptRoot "Climo.ico"
+$logoSetup = Join-Path $PSScriptRoot "Climo-logo.png"
+
+$corFundo = [Drawing.Color]::FromArgb(255, 255, 255)
+$corTexto = [Drawing.Color]::FromArgb(11, 27, 51)
+$corMuted = [Drawing.Color]::FromArgb(90, 107, 133)
+$corLinha = [Drawing.Color]::FromArgb(228, 234, 243)
+$corAccent = [Drawing.Color]::FromArgb(10, 92, 255)
+$corAccentHover = [Drawing.Color]::FromArgb(0, 71, 224)
+$corCampo = [Drawing.Color]::FromArgb(245, 248, 255)
 
 $form = New-Object Windows.Forms.Form
-$form.Text = "AutoAgent - Instalacao"
-$form.Size = New-Object Drawing.Size(760, 700)
+$form.Text = "Climo - Instalacao"
+$form.Size = New-Object Drawing.Size(820, 790)
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedSingle"
 $form.MaximizeBox = $false
-$form.BackColor = [Drawing.Color]::FromArgb(12, 16, 24)
-$form.ForeColor = [Drawing.Color]::FromArgb(230, 235, 245)
+$form.BackColor = $corFundo
+$form.ForeColor = $corTexto
 
 if (Test-Path $iconeSetup) {
+    try { $form.Icon = [Drawing.Icon]::new($iconeSetup, 64, 64) } catch { }
+}
+
+function Aplicar-Arredondado($controle, [int]$raio) {
     try {
-        $form.Icon = [Drawing.Icon]::new($iconeSetup, 64, 64)
+        $caminho = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $larg = $controle.Width
+        $alt = $controle.Height
+        $caminho.AddArc(0, 0, $raio, $raio, 180, 90)
+        $caminho.AddArc($larg - $raio, 0, $raio, $raio, 270, 90)
+        $caminho.AddArc($larg - $raio, $alt - $raio, $raio, $raio, 0, 90)
+        $caminho.AddArc(0, $alt - $raio, $raio, $raio, 90, 90)
+        $caminho.CloseFigure()
+        $controle.Region = New-Object System.Drawing.Region($caminho)
     } catch {
-        # icone opcional: nunca bloqueia a instalacao
+        # arredondamento e opcional
     }
 }
+
+# --------------------------------------------------------------------------- #
+# Cabecalho em gradiente azul
+# --------------------------------------------------------------------------- #
+$header = New-Object Windows.Forms.Panel
+$header.Location = New-Object Drawing.Point(0, 0)
+$header.Size = New-Object Drawing.Size(820, 112)
+$header.Add_Paint({
+    $retangulo = New-Object Drawing.Rectangle(0, 0, $header.Width, $header.Height)
+    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush($retangulo, $corAccent, [Drawing.Color]::FromArgb(56, 189, 248), [single]45)
+    $_.Graphics.FillRectangle($brush, $retangulo)
+    $brush.Dispose()
+})
+$form.Controls.Add($header)
 
 if (Test-Path $logoSetup) {
     try {
         $logo = New-Object Windows.Forms.PictureBox
         $logo.Image = [Drawing.Image]::FromFile($logoSetup)
-        $logo.Location = New-Object Drawing.Point(24, 14)
-        $logo.Size = New-Object Drawing.Size(54, 54)
+        $logo.Location = New-Object Drawing.Point(28, 22)
+        $logo.Size = New-Object Drawing.Size(58, 58)
         $logo.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
-        $logo.BackColor = $form.BackColor
+        $logo.Parent = $header
+        $logo.BackColor = [Drawing.Color]::Transparent
         $logo.TabStop = $false
-        $form.Controls.Add($logo)
-    } catch {
-        # marca opcional: nunca bloqueia a instalacao
-    }
+        $header.Controls.Add($logo)
+    } catch { }
 }
 
 $titulo = New-Object Windows.Forms.Label
-$titulo.Text = "AutoAgent"
-$titulo.Font = $fonteTitulo
-$titulo.ForeColor = [Drawing.Color]::FromArgb(111, 168, 255)
-$titulo.Location = New-Object Drawing.Point(88, 15)
-$titulo.Size = New-Object Drawing.Size(400, 36)
-$form.Controls.Add($titulo)
+$titulo.Text = "Climo"
+$titulo.Font = New-Object Drawing.Font("Segoe UI", 20, [Drawing.FontStyle]::Bold)
+$titulo.ForeColor = [Drawing.Color]::White
+$titulo.Location = New-Object Drawing.Point(100, 20)
+$titulo.Size = New-Object Drawing.Size(360, 40)
+$titulo.Parent = $header
+$titulo.BackColor = [Drawing.Color]::Transparent
+$header.Controls.Add($titulo)
 
 $subtitulo = New-Object Windows.Forms.Label
-$subtitulo.Text = "Orquestrador autonomo para Windows - instale e configure em uma tela."
-$subtitulo.Font = $fonteSub
-$subtitulo.ForeColor = [Drawing.Color]::FromArgb(150, 160, 180)
-$subtitulo.Location = New-Object Drawing.Point(90, 53)
-$subtitulo.Size = New-Object Drawing.Size(640, 20)
-$form.Controls.Add($subtitulo)
+$subtitulo.Text = "Auto Agent para Windows - instale e configure em uma tela."
+$subtitulo.Font = New-Object Drawing.Font("Segoe UI", 9)
+$subtitulo.ForeColor = [Drawing.Color]::FromArgb(232, 244, 255)
+$subtitulo.Location = New-Object Drawing.Point(102, 58)
+$subtitulo.Size = New-Object Drawing.Size(560, 20)
+$subtitulo.Parent = $header
+$subtitulo.BackColor = [Drawing.Color]::Transparent
+$header.Controls.Add($subtitulo)
 
-$linhaTopo = New-Object Windows.Forms.Panel
-$linhaTopo.Location = New-Object Drawing.Point(26, 80)
-$linhaTopo.Size = New-Object Drawing.Size(696, 1)
-$linhaTopo.BackColor = [Drawing.Color]::FromArgb(34, 44, 62)
-$form.Controls.Add($linhaTopo)
+$lblVersao = New-Object Windows.Forms.Label
+$lblVersao.Text = "v$versaoTela"
+$lblVersao.Font = New-Object Drawing.Font("Consolas", 9)
+$lblVersao.ForeColor = [Drawing.Color]::FromArgb(232, 244, 255)
+$lblVersao.Location = New-Object Drawing.Point(736, 24)
+$lblVersao.Size = New-Object Drawing.Size(60, 20)
+$lblVersao.TextAlign = [Drawing.ContentAlignment]::MiddleRight
+$lblVersao.Parent = $header
+$lblVersao.BackColor = [Drawing.Color]::Transparent
+$header.Controls.Add($lblVersao)
 
-# --- destino ---------------------------------------------------------------
+# --------------------------------------------------------------------------- #
+# Destino
+# --------------------------------------------------------------------------- #
 $lblDestino = New-Object Windows.Forms.Label
 $lblDestino.Text = "Pasta de instalacao"
-$lblDestino.Location = New-Object Drawing.Point(26, 92)
-$lblDestino.Size = New-Object Drawing.Size(200, 18)
+$lblDestino.Font = New-Object Drawing.Font("Segoe UI", 9, [Drawing.FontStyle]::Bold)
+$lblDestino.ForeColor = $corTexto
+$lblDestino.Location = New-Object Drawing.Point(28, 130)
+$lblDestino.Size = New-Object Drawing.Size(240, 20)
 $form.Controls.Add($lblDestino)
 
 $txtDestino = New-Object Windows.Forms.TextBox
 $txtDestino.Text = $Destino
-$txtDestino.Location = New-Object Drawing.Point(26, 112)
-$txtDestino.Size = New-Object Drawing.Size(600, 24)
-$txtDestino.BackColor = [Drawing.Color]::FromArgb(22, 28, 40)
-$txtDestino.ForeColor = $form.ForeColor
+$txtDestino.Location = New-Object Drawing.Point(28, 154)
+$txtDestino.Size = New-Object Drawing.Size(672, 26)
+$txtDestino.BackColor = $corCampo
+$txtDestino.ForeColor = $corTexto
 $txtDestino.BorderStyle = "FixedSingle"
 $form.Controls.Add($txtDestino)
 
 $btnProcurar = New-Object Windows.Forms.Button
-$btnProcurar.Text = "..."
-$btnProcurar.Location = New-Object Drawing.Point(634, 111)
-$btnProcurar.Size = New-Object Drawing.Size(40, 26)
+$btnProcurar.Text = "Procurar"
+$btnProcurar.Location = New-Object Drawing.Point(712, 152)
+$btnProcurar.Size = New-Object Drawing.Size(80, 30)
+$btnProcurar.BackColor = $corFundo
+$btnProcurar.ForeColor = $corTexto
+$btnProcurar.FlatStyle = "Flat"
+$btnProcurar.FlatAppearance.BorderColor = $corLinha
 $btnProcurar.Add_Click({
     $dialogo = New-Object Windows.Forms.FolderBrowserDialog
     $dialogo.Description = "Escolha a pasta de instalacao"
@@ -156,123 +202,158 @@ $btnProcurar.Add_Click({
 })
 $form.Controls.Add($btnProcurar)
 
-# --- opcoes ----------------------------------------------------------------
+# --------------------------------------------------------------------------- #
+# Opcoes
+# --------------------------------------------------------------------------- #
 $grupo = New-Object Windows.Forms.GroupBox
 $grupo.Text = " Opcoes "
-$grupo.ForeColor = $form.ForeColor
-$grupo.Location = New-Object Drawing.Point(26, 148)
-$grupo.Size = New-Object Drawing.Size(648, 96)
+$grupo.Font = New-Object Drawing.Font("Segoe UI", 9, [Drawing.FontStyle]::Bold)
+$grupo.ForeColor = $corTexto
+$grupo.Location = New-Object Drawing.Point(28, 194)
+$grupo.Size = New-Object Drawing.Size(764, 96)
+$grupo.BackColor = $corFundo
 $form.Controls.Add($grupo)
 
 $chkAtalhos = New-Object Windows.Forms.CheckBox
 $chkAtalhos.Text = "Criar atalhos e iniciar com o Windows"
 $chkAtalhos.Checked = $true
-$chkAtalhos.Location = New-Object Drawing.Point(14, 22)
-$chkAtalhos.Size = New-Object Drawing.Size(320, 22)
+$chkAtalhos.Location = New-Object Drawing.Point(16, 24)
+$chkAtalhos.Size = New-Object Drawing.Size(340, 24)
+$chkAtalhos.BackColor = $corFundo
 $grupo.Controls.Add($chkAtalhos)
 
 $chkIniciar = New-Object Windows.Forms.CheckBox
-$chkIniciar.Text = "Iniciar o AutoAgent ao terminar"
+$chkIniciar.Text = "Iniciar o Climo ao terminar"
 $chkIniciar.Checked = $true
-$chkIniciar.Location = New-Object Drawing.Point(14, 48)
-$chkIniciar.Size = New-Object Drawing.Size(320, 22)
+$chkIniciar.Location = New-Object Drawing.Point(16, 54)
+$chkIniciar.Size = New-Object Drawing.Size(340, 24)
+$chkIniciar.BackColor = $corFundo
 $grupo.Controls.Add($chkIniciar)
 
 $chkOllama = New-Object Windows.Forms.CheckBox
 $chkOllama.Text = "Verificar modelos locais (Ollama)"
 $chkOllama.Checked = $true
-$chkOllama.Location = New-Object Drawing.Point(340, 22)
-$chkOllama.Size = New-Object Drawing.Size(290, 22)
+$chkOllama.Location = New-Object Drawing.Point(382, 24)
+$chkOllama.Size = New-Object Drawing.Size(340, 24)
+$chkOllama.BackColor = $corFundo
 $grupo.Controls.Add($chkOllama)
 
 $chkBaixar = New-Object Windows.Forms.CheckBox
 $chkBaixar.Text = "Baixar modelo que faltar (~5 GB)"
 $chkBaixar.Checked = $false
-$chkBaixar.Location = New-Object Drawing.Point(340, 48)
-$chkBaixar.Size = New-Object Drawing.Size(290, 22)
+$chkBaixar.Location = New-Object Drawing.Point(382, 54)
+$chkBaixar.Size = New-Object Drawing.Size(340, 24)
+$chkBaixar.BackColor = $corFundo
 $grupo.Controls.Add($chkBaixar)
 
-# --- chave da API ----------------------------------------------------------
+# --------------------------------------------------------------------------- #
+# Chave da API
+# --------------------------------------------------------------------------- #
 $lblChave = New-Object Windows.Forms.Label
-$lblChave.Text = "Chave da API DeepSeek (opcional agora; da para editar depois no .env)"
-$lblChave.Location = New-Object Drawing.Point(26, 258)
-$lblChave.Size = New-Object Drawing.Size(560, 18)
+$lblChave.Text = "Chave da API DeepSeek (opcional; da para editar depois no .env)"
+$lblChave.Font = New-Object Drawing.Font("Segoe UI", 9, [Drawing.FontStyle]::Bold)
+$lblChave.ForeColor = $corTexto
+$lblChave.Location = New-Object Drawing.Point(28, 302)
+$lblChave.Size = New-Object Drawing.Size(640, 20)
 $form.Controls.Add($lblChave)
 
 $txtChave = New-Object Windows.Forms.TextBox
-$txtChave.Location = New-Object Drawing.Point(26, 278)
-$txtChave.Size = New-Object Drawing.Size(560, 24)
+$txtChave.Location = New-Object Drawing.Point(28, 326)
+$txtChave.Size = New-Object Drawing.Size(672, 26)
 $txtChave.UseSystemPasswordChar = $true
-$txtChave.BackColor = [Drawing.Color]::FromArgb(22, 28, 40)
-$txtChave.ForeColor = $form.ForeColor
+$txtChave.BackColor = $corCampo
+$txtChave.ForeColor = $corTexto
+$txtChave.BorderStyle = "FixedSingle"
 $form.Controls.Add($txtChave)
 
 $linkChave = New-Object Windows.Forms.LinkLabel
 $linkChave.Text = "obter chave"
-$linkChave.Location = New-Object Drawing.Point(594, 281)
+$linkChave.Location = New-Object Drawing.Point(712, 330)
 $linkChave.Size = New-Object Drawing.Size(80, 20)
-$linkChave.LinkColor = [Drawing.Color]::FromArgb(90, 170, 255)
+$linkChave.LinkColor = $corAccent
+$linkChave.ActiveLinkColor = $corAccentHover
 $linkChave.Add_Click({ Start-Process "https://platform.deepseek.com/api_keys" })
 $form.Controls.Add($linkChave)
 
-# --- acao ------------------------------------------------------------------
+# --------------------------------------------------------------------------- #
+# Acoes
+# --------------------------------------------------------------------------- #
 $btnInstalar = New-Object Windows.Forms.Button
 $btnInstalar.Text = "INSTALAR"
-$btnInstalar.Location = New-Object Drawing.Point(26, 316)
-$btnInstalar.Size = New-Object Drawing.Size(200, 40)
-$btnInstalar.BackColor = [Drawing.Color]::FromArgb(59, 130, 246)
+$btnInstalar.Location = New-Object Drawing.Point(28, 372)
+$btnInstalar.Size = New-Object Drawing.Size(210, 48)
+$btnInstalar.BackColor = $corAccent
 $btnInstalar.ForeColor = [Drawing.Color]::White
 $btnInstalar.FlatStyle = "Flat"
+$btnInstalar.FlatAppearance.BorderSize = 0
+$btnInstalar.FlatAppearance.MouseOverBackColor = $corAccentHover
+$btnInstalar.FlatAppearance.MouseDownBackColor = [Drawing.Color]::FromArgb(3, 53, 192)
 $btnInstalar.Font = New-Object Drawing.Font("Segoe UI", 11, [Drawing.FontStyle]::Bold)
+Aplicar-Arredondado $btnInstalar 24
 $form.Controls.Add($btnInstalar)
 
 $btnAbrir = New-Object Windows.Forms.Button
-$btnAbrir.Text = "Abrir AutoAgent"
-$btnAbrir.Location = New-Object Drawing.Point(236, 316)
-$btnAbrir.Size = New-Object Drawing.Size(150, 40)
+$btnAbrir.Text = "Abrir Climo"
+$btnAbrir.Location = New-Object Drawing.Point(250, 372)
+$btnAbrir.Size = New-Object Drawing.Size(170, 48)
 $btnAbrir.Enabled = $false
 $btnAbrir.Visible = $false
+$btnAbrir.BackColor = $corFundo
+$btnAbrir.ForeColor = $corTexto
+$btnAbrir.FlatStyle = "Flat"
+$btnAbrir.FlatAppearance.BorderColor = $corAccent
+$btnAbrir.Font = New-Object Drawing.Font("Segoe UI", 10, [Drawing.FontStyle]::Bold)
 $form.Controls.Add($btnAbrir)
 
 $progresso = New-Object Windows.Forms.ProgressBar
-$progresso.Location = New-Object Drawing.Point(396, 326)
-$progresso.Size = New-Object Drawing.Size(278, 20)
+$progresso.Location = New-Object Drawing.Point(440, 388)
+$progresso.Size = New-Object Drawing.Size(352, 18)
 $form.Controls.Add($progresso)
 
 $log = New-Object Windows.Forms.TextBox
-$log.Location = New-Object Drawing.Point(26, 370)
-$log.Size = New-Object Drawing.Size(648, 180)
+$log.Location = New-Object Drawing.Point(28, 436)
+$log.Size = New-Object Drawing.Size(764, 208)
 $log.Multiline = $true
 $log.ReadOnly = $true
 $log.ScrollBars = "Vertical"
-$log.Font = $fonteMono
-$log.BackColor = [Drawing.Color]::FromArgb(8, 11, 16)
-$log.ForeColor = [Drawing.Color]::FromArgb(120, 220, 160)
+$log.Font = New-Object Drawing.Font("Consolas", 9)
+$log.BackColor = [Drawing.Color]::FromArgb(248, 250, 254)
+$log.ForeColor = $corTexto
+$log.BorderStyle = "FixedSingle"
 $form.Controls.Add($log)
+
+# --------------------------------------------------------------------------- #
+# Rodape
+# --------------------------------------------------------------------------- #
+$linhaRodape = New-Object Windows.Forms.Panel
+$linhaRodape.Location = New-Object Drawing.Point(28, 662)
+$linhaRodape.Size = New-Object Drawing.Size(764, 1)
+$linhaRodape.BackColor = $corLinha
+$form.Controls.Add($linhaRodape)
 
 $rodapeFornecedor = New-Object Windows.Forms.Label
 $rodapeFornecedor.Text = "Fornecedor: $fornecedor  |  CNPJ $cnpj"
-$rodapeFornecedor.Font = $fonteSub
-$rodapeFornecedor.ForeColor = [Drawing.Color]::FromArgb(143, 154, 176)
-$rodapeFornecedor.Location = New-Object Drawing.Point(26, 568)
-$rodapeFornecedor.Size = New-Object Drawing.Size(696, 18)
+$rodapeFornecedor.Font = New-Object Drawing.Font("Segoe UI", 8)
+$rodapeFornecedor.ForeColor = $corMuted
+$rodapeFornecedor.Location = New-Object Drawing.Point(28, 674)
+$rodapeFornecedor.Size = New-Object Drawing.Size(520, 18)
 $form.Controls.Add($rodapeFornecedor)
 
 $rodapeContato = New-Object Windows.Forms.Label
 $rodapeContato.Text = "Contato: $contato"
-$rodapeContato.Font = $fonteSub
-$rodapeContato.ForeColor = [Drawing.Color]::FromArgb(112, 123, 145)
-$rodapeContato.Location = New-Object Drawing.Point(26, 592)
-$rodapeContato.Size = New-Object Drawing.Size(320, 18)
+$rodapeContato.Font = New-Object Drawing.Font("Segoe UI", 8)
+$rodapeContato.ForeColor = $corMuted
+$rodapeContato.Location = New-Object Drawing.Point(28, 698)
+$rodapeContato.Size = New-Object Drawing.Size(360, 18)
 $form.Controls.Add($rodapeContato)
 
 $rodapeGitHub = New-Object Windows.Forms.LinkLabel
 $rodapeGitHub.Text = "GitHub: @Isaque-Medeiros"
-$rodapeGitHub.Font = $fonteSub
-$rodapeGitHub.LinkColor = [Drawing.Color]::FromArgb(111, 168, 255)
-$rodapeGitHub.ActiveLinkColor = [Drawing.Color]::FromArgb(126, 224, 255)
-$rodapeGitHub.Location = New-Object Drawing.Point(370, 592)
-$rodapeGitHub.Size = New-Object Drawing.Size(352, 18)
+$rodapeGitHub.Font = New-Object Drawing.Font("Segoe UI", 8)
+$rodapeGitHub.LinkColor = $corAccent
+$rodapeGitHub.ActiveLinkColor = $corAccentHover
+$rodapeGitHub.Location = New-Object Drawing.Point(560, 698)
+$rodapeGitHub.Size = New-Object Drawing.Size(232, 18)
 $rodapeGitHub.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 $rodapeGitHub.Add_Click({ Start-Process $githubPerfil })
 $form.Controls.Add($rodapeGitHub)
@@ -289,7 +370,9 @@ function Definir-Progresso([int]$valor) {
     [Windows.Forms.Application]::DoEvents()
 }
 
-# --- fluxo de instalacao ---------------------------------------------------
+# --------------------------------------------------------------------------- #
+# Fluxo de instalacao
+# --------------------------------------------------------------------------- #
 $script:instalou = $false
 
 $btnInstalar.Add_Click({
@@ -299,7 +382,7 @@ $btnInstalar.Add_Click({
     $destinoEscolhido = $txtDestino.Text.Trim()
 
     try {
-        Escrever-Log "== AutoAgent =="
+        Escrever-Log "== Climo =="
         Escrever-Log "Destino: $destinoEscolhido"
         Definir-Progresso 5
 
@@ -374,9 +457,9 @@ $btnInstalar.Add_Click({
         Escrever-Log ""
         Escrever-Log "== CONCLUIDO =="
         Escrever-Log "Pasta: $destinoEscolhido"
-        Escrever-Log "Atalho 'AutoAgent' na Area de Trabalho."
+        Escrever-Log "Atalho 'Climo' na Area de Trabalho."
         if ($chkIniciar.Checked) {
-            Escrever-Log "Iniciando o AutoAgent..."
+            Escrever-Log "Iniciando o Climo..."
             Start-Process -FilePath (Join-Path $destinoEscolhido "AutoAgent.bat") -WorkingDirectory $destinoEscolhido -WindowStyle Hidden
         }
     } catch {
