@@ -1,5 +1,5 @@
 # ============================================================
-# AutoAgent - Sistema de Orquestração Autônoma Remota (JARVIS)
+# Climo (Auto Agent) - Orquestração Autônoma Local no Windows
 # Python >= 3.11
 #
 #   Instalação (o AutoAgent.bat já faz isso):

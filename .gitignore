@@ -20,11 +20,25 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
+/pytest-of-*/
 
-# Configuração local
+# Logs e estado de execução
+/source/logs/
+/source/queue/
+/source/state/
+/source/projects/
+/source/ChromeProfile/
+*.log
+
+# Configuração local e certificados
 .env
 .env.*
 !.env.example
+*.pfx
+*.p12
+*.pem
+*.key
 
 # Sistema
 Thumbs.db

@@ -34,6 +34,12 @@ class LLMError(RuntimeError):
     """Falha definitiva ao falar com um modelo."""
 
 
+class LLMTimeout(LLMError):
+    """A chamada ao modelo excedeu o prazo da tarefa."""
+
+    status = "TIMEOUT"
+
+
 @dataclass(slots=True)
 class Route:
     """Destino concreto de uma chamada de modelo."""
@@ -150,6 +156,7 @@ class LLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         response_json: bool = False,
+        deadline: float | None = None,
     ) -> str:
         """Envia uma conversa e devolve o texto da resposta.
 
@@ -185,8 +192,17 @@ class LLMClient:
         ultimo_erro: Exception | None = None
         tentativas = max(1, self.config.llm_max_retries)
         for tentativa in range(1, tentativas + 1):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise LLMTimeout("Prazo da tarefa esgotado antes da chamada ao modelo.")
             try:
-                resposta = client.chat.completions.create(**kwargs)
+                cliente = client
+                if deadline is not None:
+                    restante = max(1.0, min(float(self.config.llm_timeout_s), deadline - time.monotonic()))
+                    try:
+                        cliente = client.with_options(timeout=restante)
+                    except AttributeError:  # SDK antigo sem with_options
+                        cliente = client
+                resposta = cliente.chat.completions.create(**kwargs)
                 conteúdo = (resposta.choices[0].message.content or "").strip()
                 if not conteúdo:
                     raise LLMError("Resposta vazia do modelo.")
@@ -219,8 +235,12 @@ class LLMClient:
                 # erros não recuperáveis
                 if any(m in texto.lower() for m in ("invalid api key", "authentication", "401", "insufficient balance")):
                     break
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise LLMTimeout("Prazo da tarefa esgotado durante a chamada ao modelo.") from exc
                 if tentativa < tentativas:
                     espera = min(2 ** tentativa, 10)
+                    if deadline is not None:
+                        espera = min(espera, max(0.0, deadline - time.monotonic()))
                     log.warning(
                         "Falha no LLM (%s/%s) modelo=%s: %s — retry em %ss",
                         tentativa, tentativas, route.chave, texto[:200], espera,
@@ -242,6 +262,7 @@ class LLMClient:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     response_json=response_json,
+                    deadline=deadline,
                 )
                 try:
                     from .token_optimizer import obter_telemetria
@@ -259,16 +280,34 @@ class LLMClient:
 
     # -- conveniências ------------------------------------------------------
 
-    def complete(self, instrucao: str, *, sistema: str = "", chave: str | None = None, max_tokens: int | None = None) -> str:
+    def complete(
+        self,
+        instrucao: str,
+        *,
+        sistema: str = "",
+        chave: str | None = None,
+        max_tokens: int | None = None,
+        deadline: float | None = None,
+    ) -> str:
         mensagens: list[dict[str, str]] = []
         if sistema:
             mensagens.append({"role": "system", "content": sistema})
         mensagens.append({"role": "user", "content": instrucao})
-        return self.chat(mensagens, chave=chave, max_tokens=max_tokens)
+        return self.chat(mensagens, chave=chave, max_tokens=max_tokens, deadline=deadline)
 
-    def complete_json(self, instrucao: str, *, sistema: str = "", chave: str | None = None, max_tokens: int | None = None) -> Any:
+    def complete_json(
+        self,
+        instrucao: str,
+        *,
+        sistema: str = "",
+        chave: str | None = None,
+        max_tokens: int | None = None,
+        deadline: float | None = None,
+    ) -> Any:
         """Pede JSON e faz o parse tolerante (código cercado, texto ao redor)."""
-        texto = self.complete(instrucao, sistema=sistema, chave=chave, max_tokens=max_tokens)
+        texto = self.complete(
+            instrucao, sistema=sistema, chave=chave, max_tokens=max_tokens, deadline=deadline
+        )
         return extract_json(texto)
 
 

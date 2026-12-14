@@ -5,7 +5,7 @@ Este documento é a especificação de referência para manter o **site** e o **
 - **Nome comercial:** Climo
 - **Descrição:** Auto Agent — agente autônomo para Windows
 - **Identificador interno do pacote Python:** `autoagent` (mantido por compatibilidade; o nome comercial é Climo)
-- **Versão atual:** 3.2.0
+- **Versão atual:** 3.3.0
 
 ---
 
@@ -96,7 +96,7 @@ Ordem das seções (ids HTML):
 ### 2.3 Conteúdo obrigatório
 
 - Os números exibidos devem ser reais e vir do inventário do pacote (`autoagent/funcoes.py`).
-- Os downloads devem apontar para `downloads/Climo-Setup-3.2.0.exe` e `downloads/Climo-3.2.0.zip`.
+- Os downloads devem apontar para `downloads/Climo-Setup-3.3.0.exe` e `downloads/Climo-3.3.0.zip`.
 - O SHA-256 publicado deve ser recalculado a cada build.
 
 ---
@@ -114,9 +114,9 @@ Ordem das seções (ids HTML):
 
 | Artefato | Caminho |
 |---|---|
-| Pacote extraído | `source/dist/Climo-3.2.0/` |
-| Portátil | `source/dist/Climo-3.2.0.zip` |
-| Instalador | `source/dist/Climo-Setup-3.2.0.exe` |
+| Pacote extraído | `source/dist/Climo-3.3.0/` |
+| Portátil | `source/dist/Climo-3.3.0.zip` |
+| Instalador | `source/dist/Climo-Setup-3.3.0.exe` |
 
 ### 3.3 Interface gráfica do instalador
 
@@ -137,7 +137,7 @@ Preencher via `AssemblyInfo` no build:
 - `ProductName` = Climo
 - `FileDescription` = Instalador do Climo
 - `LegalCopyright` = Copyright (c) 2026 Isaque de Medeiros Pinto - CNPJ 69.410.752/0001-27
-- `FileVersion` / `ProductVersion` = 3.2.0.0 / 3.2.0
+- `FileVersion` / `ProductVersion` = 3.3.0.0 / 3.3.0
 
 Registro do Windows (via `Instalar.ps1`):
 
@@ -155,13 +155,30 @@ Pré-requisitos: Windows, PowerShell 5.1, .NET Framework 4.8 (`csc.exe`) e Pytho
 
 Depois do build:
 
-1. Copiar `Climo-Setup-3.2.0.exe` e `Climo-3.2.0.zip` para `downloads/`.
+1. Copiar `Climo-Setup-3.3.0.exe` e `Climo-3.3.0.zip` para `downloads/`.
 2. Recalcular SHA-256 e atualizar `index.html` e `README.md`.
 3. Atualizar a versão em `source/autoagent/__init__.py` quando necessário.
 
 ---
 
-## 5. Assinatura de código
+## 5. Desenvolvimento do agente
+
+O funcionamento interno e o modelo de segurança estão em [`AGENTE.md`](AGENTE.md).
+
+- Código do agente: `source/autoagent/` (núcleo) e `source/autoagent/tasks/` (engines).
+- Ponto de entrada: `source/cli.py` (CLI), `source/watcher.py` (fila) e `source/inbox_server.py` (HTTP).
+- Dependências: `source/requirements.txt`.
+- Testes: `cd source` e `python -m pytest` (45 testes; 1 fica pulado sem Git).
+- Lint: `ruff check source/autoagent source/tests`.
+- Antes de publicar: rodar os testes, atualizar versão em `source/autoagent/__init__.py`, reconstruir o instalador, copiar os artefatos para `downloads/` e recalcular os hashes do site.
+- Configurações relevantes: `source/.env.example` (não versionar `source/.env`; use `source/.env` apenas localmente).
+
+Nomes internos (`autoagent`, `AutoAgent.bat`, `AutoAgent/Google` no Cofre) são
+mantidos por compatibilidade com instalações existentes.
+
+---
+
+## 6. Assinatura de código
 
 Ver `docs/ASSINATURA.md`.
 

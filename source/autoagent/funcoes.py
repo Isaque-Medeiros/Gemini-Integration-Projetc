@@ -1,4 +1,4 @@
-"""Inventário das funções do AutoAgent (varredura completa de tipos e ações).
+"""Inventário das funções do Climo (varredura completa de tipos e ações).
 
 Serve a três propósitos:
 1. ``python cli.py funcoes`` mostra tudo que o sistema sabe fazer, sem ler código;

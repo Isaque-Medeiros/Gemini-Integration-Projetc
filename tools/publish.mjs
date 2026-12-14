@@ -14,8 +14,22 @@ if (!TOKEN) {
 }
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const skipDirs = new Set(['_pw', '_npm-cache', '_fonts', '_cert', '__pycache__', 'dist', 'research']);
+const skipDirs = new Set([
+  '_pw', '_npm-cache', '_fonts', '_cert', '__pycache__', 'dist', 'research', 'logs',
+  '.pytest_cache', '.ruff_cache', '.git', 'venv', '.venv', 'node_modules', 'pip-cache',
+  'queue', 'state', 'projects', 'ChromeProfile',
+]);
 const include = ['index.html', 'README.md', 'robots.txt', 'sitemap.xml', '.gitignore', '.nojekyll', '.well-known', 'assets', 'downloads', 'docs', 'source', 'tools'];
+
+function isSensitive(relative) {
+  const nome = path.posix.basename(relative).toLowerCase();
+  if (nome === '.env.example') return false;
+  if (nome === '.env' || nome.startsWith('.env.')) return true;
+  if (nome.endsWith('.log') || nome.endsWith('.pyc') || nome.endsWith('.tmp')) return true;
+  if (/\.(pem|key|pfx|p12)$/.test(nome)) return true;
+  if (nome === 'thumbs.db' || nome === 'desktop.ini' || nome === '.ds_store') return true;
+  return false;
+}
 
 function walk(relative, out) {
   const absolute = path.join(root, relative);
@@ -27,7 +41,7 @@ function walk(relative, out) {
     }
     return;
   }
-  if (relative.endsWith('.pyc')) return;
+  if (isSensitive(relative)) return;
   if (relative.split('/').some((part) => skipDirs.has(part))) return;
   out.push(relative);
 }
@@ -78,6 +92,7 @@ async function main() {
 
   // new / changed
   for (const rel of localFiles) {
+    if (isSensitive(rel)) throw new Error(`Arquivo sensível não pode ser publicado: ${rel}`);
     const buffer = fs.readFileSync(localByPath.get(rel));
     const base = baseByPath.get(rel);
     if (base && base.sha === gitBlobSha(buffer)) continue;
@@ -105,12 +120,13 @@ async function main() {
 
   const commit = await api('POST', `/repos/${OWNER}/${REPO}/git/commits`, {
     message: [
-      'feat: rebrand AutoAgent -> Climo e redesenha site em tema claro',
+      'feat: remasteriza funcionamento do agente e prepara Climo 3.3.0',
       '',
-      '- novo site Climo em azul claro e branco (estilo de landing SaaS)',
-      '- nova identidade visual, fontes Figtree/Plus Jakarta Sans e ícone Climo',
-      '- instalador Climo-Setup-3.2.0 com interface gráfica em tema claro',
-      '- documentação de desenvolvimento, melhorias e assinatura de código',
+      '- segurança: senha de ordem sanitizada, allowlists efetivas, DSH/shell/GUI protegidos',
+      '- confiabilidade: lock único no --once, ledger com backup, timeout real e status correto',
+      '- robustez: navegador, desktop, WhatsApp, Chrome e publicador com validações extras',
+      '- testes: suíte pytest cobrindo fila, inbox, segurança, browser e executor',
+      '- documentação da arquitetura e operação do agente',
     ].join('\n'),
     tree: tree.sha,
     parents: [parentSha],

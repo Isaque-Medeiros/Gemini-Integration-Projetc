@@ -1,4 +1,4 @@
-"""Política de acesso do AutoAgent — **modo irrestrito por padrão**.
+"""Política de acesso do Climo — **modo irrestrito por padrão**.
 
 A partir desta versão o sistema opera com autonomia total na máquina do dono:
 leitura/escrita em qualquer caminho do Windows, execução de comandos arbitrários
@@ -23,7 +23,9 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 # --------------------------------------------------------------------------- #
@@ -181,18 +183,28 @@ def _normalizar_contato(valor: str) -> str:
     return "".join(ch for ch in sem_acento if ch.isalnum())
 
 
-def validate_recipient(destinatario: str, allowlist: list[str]) -> str:
-    """Em modo irrestrito aceita qualquer destinatário (só exige não-vazio)."""
-    destinatario = (destinatario or "").strip()
-    if not modo_restrito():
-        if not destinatario:
-            raise ValueError("Destinatário vazio.")
-        return destinatario
+def normalizar_contato(valor: str) -> str:
+    """Versão pública de :func:`_normalizar_contato` para comparar contatos."""
+    return _normalizar_contato(valor)
 
+
+def validate_recipient(destinatario: str, allowlist: list[str]) -> str:
+    """Valida o destinatário de WhatsApp.
+
+    Em modo irrestrito aceita qualquer destinatário não-vazio. Em modo restrito
+    exige que ``ALLOWED_RECIPIENTS`` esteja definido e contenha o contato.
+    """
+    destinatario = (destinatario or "").strip()
     if not destinatario:
         raise ValueError("Destinatário vazio.")
-    if not allowlist:
+    if not modo_restrito():
         return destinatario
+
+    if not allowlist:
+        raise ValueError(
+            "ALLOWED_RECIPIENTS está vazio: em modo restrito nenhum destinatário "
+            "é permitido. Cadastre os contatos no .env."
+        )
 
     alvo = _normalizar_contato(destinatario)
     for permitido in allowlist:
@@ -215,17 +227,34 @@ def host_of(url: str) -> str:
         return ""
 
 
-def validate_url(url: str, allowed_domains: list[str]) -> str:
-    """Em modo irrestrito devolve a URL intacta (qualquer domínio/esquema)."""
+def validate_url(url: str, allowed_domains: list[str], *, permitir_file: bool = False) -> str:
+    """Valida uma URL de navegação.
+
+    Regras que valem SEMPRE (mesmo em modo irrestrito):
+      * só ``http``/``https``;
+      * ``file://`` fica bloqueado por padrão (pode ser liberado explicitamente
+        com ``permitir_file=True``, nunca em modo restrito).
+
+    Em modo restrito, ``ALLOWED_DOMAINS`` precisa estar definido e conter o
+    host. Lista vazia significa "nenhum domínio permitido".
+    """
+    esquema = urlparse(url).scheme.lower()
+    if esquema == "file" and permitir_file and not modo_restrito():
+        return url
+    if esquema not in {"http", "https"}:
+        raise ValueError(
+            f"URL recusada (esquema {esquema or 'ausente'}). "
+            "O navegador só aceita http/https; use BROWSER_ALLOW_FILE_URLS=true "
+            "apenas para testes locais."
+        )
+
     if not modo_restrito():
         return url
 
-    esquema = urlparse(url).scheme.lower()
-    if esquema not in {"http", "https"}:
-        raise ValueError(f"URL recusada (esquema {esquema or 'ausente'}): {url}")
-
     if not allowed_domains:
-        return url
+        raise ValueError(
+            "ALLOWED_DOMAINS está vazio: em modo restrito nenhum domínio é permitido."
+        )
 
     host = host_of(url)
     if not host:
@@ -245,6 +274,77 @@ def validate_url(url: str, allowed_domains: list[str]) -> str:
 # --------------------------------------------------------------------------- #
 
 _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+# --------------------------------------------------------------------------- #
+# Redação de segredos (logs, fila arquivada, relatórios)
+# --------------------------------------------------------------------------- #
+
+_CAMPOS_SIGILOSOS = re.compile(
+    r"(senha|password|passwd|token|secret|segredo|chave|api[_-]?key|"
+    r"authorization|cookie|assinatura)",
+    re.IGNORECASE,
+)
+
+
+def _chave_sigilosa(nome: str) -> bool:
+    return bool(_CAMPOS_SIGILOSOS.search(str(nome)))
+
+
+def redact_sensitive(value: Any) -> Any:
+    """Copia recursivamente ``value`` substituindo valores de campos secretos.
+
+    Não altera o dicionário original. Aceita dicts, listas e escalares.
+    """
+    if isinstance(value, Mapping):
+        redigido: dict[Any, Any] = {}
+        for chave, item in value.items():
+            if _chave_sigilosa(str(chave)) and item not in (None, ""):
+                redigido[chave] = "***"
+            else:
+                redigido[chave] = redact_sensitive(item)
+        return redigido
+    if isinstance(value, list):
+        return [redact_sensitive(item) for item in value]
+    return value
+
+
+_CAMPOS_REMOVER = re.compile(
+    r"(senha|password|passwd|token|secret|segredo|chave|api[_-]?key|"
+    r"authorization|cookie)",
+    re.IGNORECASE,
+)
+
+
+def strip_sensitive(value: Any) -> Any:
+    """Remove campos secretos (sem substituir por ``***``).
+
+    Usado no arquivo que fica em ``Processando``: se houver queda no meio, a
+    ordem recuperada não deve tentar usar um segredo redigido como se fosse o
+    valor real. ``assinatura`` é preservada para permitir a verificação HMAC.
+    """
+    if isinstance(value, Mapping):
+        resultado: dict[Any, Any] = {}
+        for chave, item in value.items():
+            if _CAMPOS_REMOVER.search(str(chave)):
+                continue
+            resultado[chave] = strip_sensitive(item)
+        return resultado
+    if isinstance(value, list):
+        return [strip_sensitive(item) for item in value]
+    return value
+
+
+_RE_JSON_CAMPO_SIGILOSO = re.compile(
+    r'("(?:[^"\\]|\\.)*(?:senha|password|passwd|token|secret|segredo|chave|'
+    r'api[_-]?key|authorization|cookie|assinatura)(?:[^"\\]|\\.)*"\s*:\s*)"(?:[^"\\]|\\.)*"',
+    re.IGNORECASE,
+)
+
+
+def redact_json_text(text: str) -> str:
+    """Redige campos secretos em um JSON textual (usado quando o JSON é inválido)."""
+    return _RE_JSON_CAMPO_SIGILOSO.sub(r'\1"***"', text)
 
 
 def safe_filename(nome: str, fallback: str = "arquivo") -> str:

@@ -1,4 +1,4 @@
-"""Higiene do disco — o AutoAgent roda 24/7, então espaço e estado precisam de teto.
+"""Higiene do disco — o Climo roda 24/7, então espaço e estado precisam de teto.
 
 Três crescimentos sem limite foram identificados em uso real:
 

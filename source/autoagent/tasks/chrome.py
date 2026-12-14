@@ -2,7 +2,7 @@
 
 Dois modos:
 
-* **dedicado** (padrão) — ``C:\\AutoAgent\\ChromeProfile``. Sessões próprias,
+* **dedicado** (padrão) — ``<pasta do Climo>\\ChromeProfile``. Sessões próprias,
   isoladas do navegador do dia a dia. É o modo seguro contra interferência.
 * **perfil principal** (``usar_perfil_principal: true`` na ordem) — aponta para
   ``%LOCALAPPDATA%\\Google\\Chrome\\User Data``, o perfil real do usuário. Todas
@@ -18,6 +18,7 @@ para o relatório da tarefa.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -93,51 +94,108 @@ def chrome_em_execucao() -> list[int]:
     return pids
 
 
-def encerrar_chrome(espera_s: int = 20, forcar_se_preciso: bool = True) -> str:
-    """Fecha todas as janelas do Chrome para liberar o perfil.
+def _normalizar_caminho(valor: str | Path) -> str:
+    return str(valor).replace("/", "\\").lower().rstrip("\\")
 
-    Retorna um texto descrevendo o que foi feito (vai para o relatório).
+
+def _perfil_chrome_padrao() -> Path | None:
+    local = os.getenv("LOCALAPPDATA")
+    if not local:
+        return None
+    return Path(local) / "Google" / "Chrome" / "User Data"
+
+
+def _processos_chrome(perfil: Path | None = None) -> list[tuple[object, str]]:
+    """Chrome.exe pertencentes ao perfil solicitado (ou todos, se ``perfil=None``)."""
+    try:
+        import psutil
+    except ImportError as exc:  # pragma: no cover
+        raise ChromeError(
+            "psutil não instalado; não consigo identificar com segurança os processos "
+            "do Chrome. Rode: pip install psutil"
+        ) from exc
+
+    alvo = _normalizar_caminho(perfil) if perfil else None
+    padrao = _perfil_chrome_padrao()
+    eh_padrao = bool(alvo and padrao and _normalizar_caminho(padrao) == alvo)
+    encontrados: list[tuple[object, str]] = []
+    for processo in psutil.process_iter(["name", "cmdline"]):
+        try:
+            if (processo.info.get("name") or "").lower() != "chrome.exe":
+                continue
+            linha = " ".join(processo.info.get("cmdline") or [])
+            linha_normalizada = _normalizar_caminho(linha)
+        except (psutil.Error, OSError):
+            continue
+        if alvo is None or (alvo and alvo in linha_normalizada):
+            encontrados.append((processo, linha_normalizada))
+        elif eh_padrao and "--user-data-dir" not in linha_normalizada:
+            encontrados.append((processo, linha_normalizada))
+    return encontrados
+
+
+def _taskkill(pid: int, *, forcar: bool = False, arvore: bool = True) -> None:
+    comando = ["taskkill", "/PID", str(pid)]
+    if arvore:
+        comando.append("/T")
+    if forcar:
+        comando.append("/F")
+    try:
+        subprocess.run(comando, capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def encerrar_chrome(
+    espera_s: int = 20,
+    forcar_se_preciso: bool = True,
+    *,
+    perfil: Path | None = None,
+) -> str:
+    """Fecha apenas as janelas do Chrome do perfil indicado.
+
+    Sem ``perfil`` mantém o comportamento antigo (todos os chrome.exe). Com
+    perfil, identifica os processos pelo ``--user-data-dir`` — o Chrome pessoal
+    em outro perfil não é afetado.
     """
-    pids = chrome_em_execucao()
-    if not pids:
-        return "Chrome não estava em execução; perfil livre."
+    alvos = _processos_chrome(perfil)
+    if not alvos:
+        return "Chrome do perfil não estava em execução; perfil livre."
 
-    log.warning("Fechando %d processo(s) chrome.exe para liberar o perfil.", len(pids))
-    subprocess.run(
-        ["taskkill", "/IM", "chrome.exe"],
-        capture_output=True,
-        timeout=30,
-        check=False,
+    # Processos principais não têm "--type="; fechar só eles (com /T) evita
+    # derrubar renderers de outros perfis e pede fechamento normal primeiro.
+    principais = [(p, linha) for p, linha in alvos if "--type=" not in linha]
+    para_fechar = principais or alvos
+    log.warning(
+        "Fechando %d processo(s) Chrome do perfil (%s).", len(para_fechar), perfil or "todos"
     )
+    for processo, _ in para_fechar:
+        _taskkill(processo.pid, arvore=True)
 
     fim = time.time() + espera_s
     while time.time() < fim:
-        if not chrome_em_execucao():
-            return f"Chrome fechado normalmente ({len(pids)} processo(s) encerrado(s))."
+        if not _processos_chrome(perfil):
+            return f"Chrome fechado normalmente ({len(para_fechar)} processo(s))."
         time.sleep(1.0)
 
     if not forcar_se_preciso:
         raise ChromeError(
-            "O Chrome não fechou a tempo e o encerramento forçado está desativado. "
-            "Feche o navegador manualmente e tente novamente."
+            "O Chrome do perfil não fechou a tempo e o encerramento forçado está "
+            "desativado. Feche o navegador manualmente e tente novamente."
         )
 
-    restantes = chrome_em_execucao()
-    log.warning("Forçando encerramento de %d processo(s) chrome.exe.", len(restantes))
-    subprocess.run(
-        ["taskkill", "/IM", "chrome.exe", "/T", "/F"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+    restantes = _processos_chrome(perfil)
+    log.warning("Forçando encerramento de %d processo(s) do perfil.", len(restantes))
+    for processo, _ in restantes:
+        _taskkill(processo.pid, forcar=True, arvore=True)
     time.sleep(2.0)
 
-    if chrome_em_execucao():
+    if _processos_chrome(perfil):
         raise ChromeError(
-            "Não foi possível encerrar o Chrome. Feche-o manualmente "
+            "Não foi possível encerrar o Chrome do perfil. Feche-o manualmente "
             "(ou desative ENCERRAR_CHROME no .env e use o perfil dedicado)."
         )
-    return f"Chrome encerrado à força ({len(pids)} processo(s) inicial(is))."
+    return f"Chrome encerrado à força ({len(alvos)} processo(s) do perfil)."
 
 
 # --------------------------------------------------------------------------- #
@@ -167,15 +225,15 @@ def preparar_perfil(config: Config, usar_principal: bool) -> tuple[Path, str]:
         return perfil, "perfil dedicado (ChromeProfile)"
 
     if not config.encerrar_chrome_automatico:
-        if chrome_em_execucao():
+        if _processos_chrome(perfil):
             raise ChromeError(
-                "O perfil principal foi solicitado, mas o Chrome está aberto e "
+                "O perfil principal foi solicitado, mas o Chrome desse perfil está aberto e "
                 "ENCERRAR_CHROME=false. Feche o navegador e tente novamente, ou "
                 "permita o encerramento automático."
             )
         return perfil, "perfil principal (Chrome já fechado)"
 
-    detalhe = encerrar_chrome()
+    detalhe = encerrar_chrome(perfil=perfil)
     return perfil, f"perfil principal — {detalhe}"
 
 
@@ -241,7 +299,7 @@ def abrir_contexto(
             raise ChromeError(f"Não foi possível abrir o Chrome com o perfil: {texto}") from exc
 
         log.warning("Perfil ocupado; encerrando Chrome e tentando novamente.")
-        encerrar_chrome()
+        encerrar_chrome(perfil=perfil)
         try:
             return _abrir()
         except PlaywrightError as exc2:

@@ -33,13 +33,35 @@ from typing import Any, Callable
 
 from ..config import Config
 from ..logging_setup import get_logger
-from ..security import expandir_caminho
+from ..security import expandir_caminho, modo_restrito
 
 log = get_logger("task.system_shell")
 
 
 class SystemShellError(RuntimeError):
     """Falha ao executar comando ou ação de GUI."""
+
+
+class SystemShellTimeout(SystemShellError):
+    """Comando ou etapa excedeu o prazo. Não deve ser repetido automaticamente."""
+
+    status = "TIMEOUT"
+
+    def __init__(self, mensagem: str, *, saida: str = "", artefatos: list[str] | None = None) -> None:
+        super().__init__(mensagem)
+        self.saida = saida
+        self.artefatos = artefatos or []
+
+
+class SystemShellCommandError(SystemShellError):
+    """O comando rodou e terminou com código de saída diferente de zero."""
+
+    status = "ERRO"
+
+    def __init__(self, mensagem: str, *, saida: str = "", artefatos: list[str] | None = None) -> None:
+        super().__init__(mensagem)
+        self.saida = saida
+        self.artefatos = artefatos or []
 
 
 # --------------------------------------------------------------------------- #
@@ -157,9 +179,22 @@ def rodar_comando(
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_tree(proc.pid)
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            # Descendente ainda segura os pipes: não deixa o worker preso.
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            for fluxo in (proc.stdout, proc.stderr):
+                try:
+                    fluxo.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            stdout, stderr = "", ""
         estourou = True
-        stderr = (stderr or "") + f"\n[AutoAgent] Timeout de {timeout}s: processo encerrado."
+        stderr = (stderr or "") + f"\n[Climo] Timeout de {timeout}s: processo encerrado."
 
     duracao = round(time.time() - inicio, 2)
     resultado = {
@@ -490,12 +525,35 @@ def _executar_uma(
             raise SystemShellError("'nome' do processo é obrigatório para encerrar.")
         if not alvo.lower().endswith(".exe"):
             alvo += ".exe"
-        resultado = rodar_comando(f"Stop-Process -Name '{alvo[:-4]}' -Force -ErrorAction Stop", timeout=60)
-        if resultado["exit_code"] != 0:
-            raise SystemShellError(
-                f"Falha ao encerrar {alvo}: {resultado['stderr'] or resultado['stdout']}"
-            )
-        return f"encerrou {alvo}", ""
+        if any(sep in alvo for sep in ("/", "\\")):
+            raise SystemShellError("'nome' deve ser apenas o nome do processo (sem caminho).")
+        try:
+            import psutil
+        except ImportError as exc:  # pragma: no cover
+            raise SystemShellError("psutil não instalado; não consigo encerrar processos.") from exc
+        processos = []
+        for processo in psutil.process_iter(["name"]):
+            try:
+                nome = (processo.info.get("name") or "").lower()
+            except (psutil.Error, OSError):
+                continue
+            if nome == alvo.lower():
+                processos.append(processo)
+        if not processos:
+            raise SystemShellError(f"Nenhum processo '{alvo}' em execução.")
+        for processo in processos:
+            try:
+                processo.terminate()
+            except psutil.Error:
+                pass
+        _, vivos = psutil.wait_procs(processos, timeout=5)
+        for processo in vivos:
+            try:
+                processo.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(vivos, timeout=3)
+        return f"encerrou {alvo} ({len(processos)} processo(s))", ""
 
     raise SystemShellError(
         f"Ação de GUI desconhecida: {nome!r}. Suportadas: click, double_click, right_click, "
@@ -538,6 +596,14 @@ def rodar_system_shell(
                 blocos.append(f"{i:02d}. {acao.get('acao')} {dict(acao)}")
         return "\n\n".join(blocos), artefatos
 
+    if modo_restrito():
+        raise SystemShellError(
+            "SEGURANCA_RESTRITA=true: o tipo 'system_shell' (comandos e GUI livre) "
+            "está desabilitado. Use 'script_local' com alvos cadastrados ou desligue "
+            "o modo restrito conscientemente."
+        )
+
+    resultado_comando: dict[str, Any] | None = None
     if ordem.comando:
         resultado = rodar_comando(
             ordem.comando,
@@ -545,6 +611,7 @@ def rodar_system_shell(
             cwd=ordem.cwd or None,
             timeout=timeout,
         )
+        resultado_comando = resultado
         linhas = [
             "=== COMANDO ===",
             f"shell: {resultado['shell']}",
@@ -558,6 +625,21 @@ def rodar_system_shell(
         if resultado["stderr"]:
             linhas += ["", "--- STDERR ---", resultado["stderr"]]
         partes.append("\n".join(linhas))
+
+        # Um comando que falhou não deve disparar ações de GUI por cima de um
+        # estado inesperado. O texto completo vai no relatório.
+        if resultado["timeout"]:
+            raise SystemShellTimeout(
+                f"Comando excedeu o timeout de {timeout}s.",
+                saida="\n\n".join(partes),
+                artefatos=artefatos,
+            )
+        if resultado["exit_code"] != 0:
+            raise SystemShellCommandError(
+                f"Comando terminou com código de saída {resultado['exit_code']}.",
+                saida="\n\n".join(partes),
+                artefatos=artefatos,
+            )
 
     if ordem.gui_actions:
         resultados = executar_gui_actions(

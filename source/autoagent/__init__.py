@@ -5,7 +5,7 @@ a lê daqui via ``dynamic = ["version"]``). O identificador interno do pacote
 Python continua sendo ``autoagent`` por compatibilidade.
 """
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 __brand__ = "Climo"
 __author__ = "Isaque de Medeiros Pinto"
 __publisher__ = "Isaque de Medeiros Pinto"

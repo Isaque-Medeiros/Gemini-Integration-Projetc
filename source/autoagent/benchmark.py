@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -107,25 +107,45 @@ def medir_start_apps() -> Medida:
 
 
 def medir_fila(config: Config) -> Medida:
-    """Latência de aceitar uma ordem já completa (arquivo válido)."""
+    """Latência de aceitar uma ordem já completa (arquivo válido).
+
+    Usa uma fila temporária isolada. Antes o benchmark escrevia na fila ativa,
+    onde um watcher poderia reivindicar e executar a ordem de teste.
+    """
     from .queue import QueueProcessor
 
-    config.ensure_dirs()
-    processador = QueueProcessor(config)
+    with tempfile.TemporaryDirectory(prefix="climo-bench-") as tmp:
+        base = Path(tmp)
+        fila = base / "queue"
+        cfg = replace(
+            config,
+            base_dir=base,
+            queue_dir=fila,
+            done_dir=fila / "Concluidos",
+            failed_dir=fila / "Falhas",
+            processing_dir=fila / "Processando",
+            reports_dir=fila / "Relatorios",
+            logs_dir=base / "logs",
+            state_dir=base / "state",
+            chrome_profile=base / "ChromeProfile",
+            projects_dir=base / "projects",
+        )
+        cfg.ensure_dirs()
+        processador = QueueProcessor(cfg)
 
-    def rodar() -> str:
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".json", dir=config.queue_dir, delete=False, encoding="utf-8"
-        ) as fh:
-            json.dump({"id": "bench_fila", "tipo": "browser", "instrucao": "x"}, fh)
-            destino = Path(fh.name)
-        try:
-            processador._ler_json_estavel(destino)
-            return "ordem lida"
-        finally:
-            destino.unlink(missing_ok=True)
+        def rodar() -> str:
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".json", dir=fila, delete=False, encoding="utf-8"
+            ) as fh:
+                json.dump({"id": "bench_fila", "tipo": "browser", "instrucao": "x"}, fh)
+                destino = Path(fh.name)
+            try:
+                processador._ler_json_estavel(destino)
+                return "ordem lida"
+            finally:
+                destino.unlink(missing_ok=True)
 
-    return _cronometrar("fila: ler ordem pronta", rodar, amostras=3)
+        return _cronometrar("fila: ler ordem pronta", rodar, amostras=3)
 
 
 def medir_planejamento_local(config: Config) -> Medida:

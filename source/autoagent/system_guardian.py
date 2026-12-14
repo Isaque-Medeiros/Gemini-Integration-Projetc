@@ -46,6 +46,12 @@ class GuardianError(RuntimeError):
     """Falha em uma operação de administração do sistema."""
 
 
+class GuardianTimeout(GuardianError):
+    """Uma operação do guardião excedeu o tempo limite."""
+
+    status = "TIMEOUT"
+
+
 # --------------------------------------------------------------------------- #
 # Execução auxiliar
 # --------------------------------------------------------------------------- #
@@ -66,7 +72,7 @@ def _rodar(cmd: list[str], timeout: int = 120) -> tuple[int, str, str]:
     except FileNotFoundError as exc:
         raise GuardianError(f"Comando não encontrado: {cmd[0]} ({exc})") from exc
     except subprocess.TimeoutExpired as exc:
-        raise GuardianError(f"Timeout de {timeout}s em: {' '.join(cmd[:3])}...") from exc
+        raise GuardianTimeout(f"Timeout de {timeout}s em: {' '.join(cmd[:3])}...") from exc
 
 
 def _ps(script: str, timeout: int = 120) -> tuple[int, str, str]:
@@ -606,7 +612,7 @@ def verificar_assinatura(caminho: str) -> dict[str, Any]:
 
 def auditar(config: Config, *, incluir_winget: bool = False) -> str:
     """Relatório técnico de saúde e segurança da máquina (markdown)."""
-    linhas = ["# Auditoria do Sistema — AutoAgent Guardian", ""]
+    linhas = ["# Auditoria do Sistema — Climo Guardian", ""]
     linhas.append(f"_Gerada em {time.strftime('%d/%m/%Y %H:%M:%S')}_")
     linhas.append("")
 
@@ -682,7 +688,9 @@ ACOES = (
 )
 
 
-def executar_system_guardian(ordem, config: Config) -> tuple[str, list[str]]:
+def executar_system_guardian(
+    ordem, config: Config, *, timeout_s: int | None = None
+) -> tuple[str, list[str]]:
     """Despacha a ordem ``system_guardian`` conforme ``acao``."""
     acao = (getattr(ordem, "acao", "") or "auditar").strip().lower()
     app = getattr(ordem, "app", "") or ""
@@ -725,12 +733,18 @@ def executar_system_guardian(ordem, config: Config) -> tuple[str, list[str]]:
     if acao == "instalar":
         if not app:
             raise GuardianError("Informe 'app' com o ID do winget (ex.: 7zip.7zip).")
-        return instalar(app, silencioso=bool(getattr(ordem, "silencioso", True))), artefatos
+        limite = min(1200, timeout_s) if timeout_s else 1200
+        return instalar(
+            app, silencioso=bool(getattr(ordem, "silencioso", True)), timeout=max(1, limite)
+        ), artefatos
 
     if acao == "desinstalar":
         if not app:
             raise GuardianError("Informe 'app' com o ID do winget.")
-        return desinstalar(app, silencioso=bool(getattr(ordem, "silencioso", True))), artefatos
+        limite = min(900, timeout_s) if timeout_s else 900
+        return desinstalar(
+            app, silencioso=bool(getattr(ordem, "silencioso", True)), timeout=max(1, limite)
+        ), artefatos
 
     if acao == "processos":
         ordenar = (getattr(ordem, "ordenar", "") or "cpu").lower()
@@ -755,10 +769,13 @@ def executar_system_guardian(ordem, config: Config) -> tuple[str, list[str]]:
         return resumo + "\n" + "\n".join(linhas), artefatos
 
     if acao == "scan":
+        limite = int(getattr(ordem, "timeout_s", None) or 3600)
+        if timeout_s:
+            limite = min(limite, max(1, timeout_s))
         resultado = scan_defender(
             tipo=getattr(ordem, "scan_type", "") or "rapida",
             caminho=caminho,
-            timeout=int(getattr(ordem, "timeout_s", None) or 3600),
+            timeout=limite,
         )
         texto = (
             f"Varredura: {resultado['tipo']} (ScanType {resultado['scan_type']})\n"

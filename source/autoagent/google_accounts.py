@@ -14,7 +14,10 @@ Quando aparece um desafio de duas etapas, o fluxo é:
 3. *polling* de até 120 s até o login concluir, retomando sozinho.
 
 Senhas (quando armazenadas) vão para o **Cofre de Credenciais do Windows** via
-``keyring`` — nunca em texto plano no disco.
+``keyring``. O caminho recomendado é ``python cli.py credencial`` (digitação sem
+eco). Aceitar senha em JSON de ordem exige ``ALLOW_ORDER_PASSWORDS=true`` e,
+mesmo assim, o campo é removido do arquivo em processamento e redigido no
+arquivamento.
 """
 
 from __future__ import annotations
@@ -127,9 +130,23 @@ def resolver_perfil(config: Config, conta: str) -> dict[str, Any]:
     for perfil in perfis:
         if conta == perfil["perfil"].lower() or conta == perfil["email"].lower():
             return perfil
-    for perfil in perfis:
-        if conta in perfil["email"].lower() or conta in perfil["nome"].lower() or conta in perfil["nome_conta"].lower():
-            return perfil
+    parciais = [
+        perfil
+        for perfil in perfis
+        if conta in perfil["email"].lower()
+        or conta in perfil["nome"].lower()
+        or conta in perfil["nome_conta"].lower()
+    ]
+    if len(parciais) == 1:
+        return parciais[0]
+    if len(parciais) > 1:
+        candidatos = ", ".join(
+            f"{p['perfil']} ({p['email'] or p['nome']})" for p in parciais[:8]
+        )
+        raise GoogleAccountsError(
+            f"Conta '{conta}' é ambígua e corresponde a vários perfis: {candidatos}. "
+            "Informe o e-mail completo ou o diretório do perfil (ex.: Profile 1)."
+        )
 
     disponiveis = ", ".join(
         f"{p['perfil']} ({p['email'] or 'sem conta'})" for p in perfis[:8]
@@ -301,7 +318,7 @@ def salvar_alerta_2fa(
         linhas += [f"**Número a tocar: `{info['numero']}`**", ""]
     if print_path:
         linhas += ["## Evidência", "", f"- Print: `{print_path}`", ""]
-    linhas += ["---", "_Gerado automaticamente pelo AutoAgent._", ""]
+    linhas += ["---", "_Gerado automaticamente pelo Climo._", ""]
 
     destino.write_text("\n".join(linhas), encoding="utf-8")
     log.warning("Alerta 2FA gravado em %s", destino)
@@ -321,7 +338,7 @@ def notificar_2fa_whatsapp(config: Config, ordem_id: str, info: dict[str, Any]) 
     else:
         acao = "aprove a solicitação"
     mensagem = (
-        f"🔐 AutoAgent: ação necessária no celular para o login Google "
+        f"🔐 Climo: ação necessária no celular para o login Google "
         f"(tarefa {ordem_id}). Por favor, {acao} no seu dispositivo. "
         f"Estou aguardando a aprovação para continuar."
     )
@@ -593,12 +610,17 @@ def executar_gerenciar_contas(ordem, config: Config) -> tuple[str, list[str]]:
     if acao == "guardar_senha":
         if not conta:
             raise GoogleAccountsError("Informe 'conta' (e-mail) e 'senha'.")
+        if not getattr(config, "permitir_senha_em_ordem", False):
+            raise GoogleAccountsError(
+                "Senha em ordem JSON está desabilitada por segurança. Use no PC:\n"
+                "  python cli.py credencial <seu-email>\n"
+                "A senha é digitada sem eco e vai direto para o Cofre do Windows. "
+                "Se realmente precisar aceitar senha em ordem, defina "
+                "ALLOW_ORDER_PASSWORDS=true no .env (não recomendado)."
+            )
         senha = getattr(ordem, "senha", "") or ""
         if not senha:
-            raise GoogleAccountsError(
-                "Informe 'senha' na ordem. Ela será gravada no Cofre do Windows e "
-                "não fica no arquivo JSON."
-            )
+            raise GoogleAccountsError("Informe 'senha' na ordem ou use 'cli.py credencial'.")
         return guardar_credencial(conta, senha), []
 
     if acao == "remover_senha":

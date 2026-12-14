@@ -31,19 +31,26 @@ call :logar "===== boot iniciado ====="
 REM ---------------------------------------------------------------------------
 REM 1) Ambiente virtual / dependencias
 REM ---------------------------------------------------------------------------
-if not exist "%PY%" (
-    echo.
-    echo   [Climo] Primeira execucao: instalando o ambiente...
-    echo              Isso leva alguns minutos. Detalhes em logs\boot.log
-    call :instalar
-    if not exist "%PY%" (
-        echo.
-        echo   [ERRO] A instalacao falhou. Veja "%LOG%".
-        call :logar "ERRO: instalacao falhou"
-        if not defined SILENCIOSO pause
-        exit /b 1
-    )
-)
+set "READY=%RAIZ%venv\.climo-ready"
+if exist "%READY%" if exist "%PY%" goto :ambiente_ok
+
+echo.
+echo   [Climo] Primeira execucao: instalando o ambiente...
+echo              Isso leva alguns minutos. Detalhes em logs\boot.log
+call :instalar
+if not exist "%READY%" goto :ambiente_falhou
+if not exist "%PY%" goto :ambiente_falhou
+goto :ambiente_ok
+
+:ambiente_falhou
+echo.
+echo   [ERRO] A instalacao falhou. Veja "%LOG%".
+call :logar "ERRO: instalacao falhou"
+if not defined SILENCIOSO pause
+exit /b 1
+
+:ambiente_ok
+if not exist "%RAIZ%.env" copy /y "%RAIZ%.env.example" "%RAIZ%.env" >nul 2>&1
 
 REM ---------------------------------------------------------------------------
 REM 2) Ja existe um watcher rodando?
@@ -134,21 +141,58 @@ REM ===========================================================================
 REM Sub-rotinas
 REM ===========================================================================
 :instalar
-    where python >nul 2>&1
-    if errorlevel 1 (
-        echo   [ERRO] Python nao encontrado no PATH.
-        echo          Instale Python 3.11+ marcando "Add Python to PATH".
-        call :logar "ERRO: python ausente do PATH"
+    set "PYTHON_CMD="
+    python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    if not errorlevel 1 set "PYTHON_CMD=python"
+    if defined PYTHON_CMD goto :python_ok
+    py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    if not errorlevel 1 set "PYTHON_CMD=py -3"
+    if defined PYTHON_CMD goto :python_ok
+    echo   [ERRO] Python 3.11+ nao encontrado no PATH.
+    echo          Instale Python 3.11+ marcando "Add Python to PATH".
+    echo          Se o atalho do Microsoft Store estiver ativo, desative-o
+    echo          em Configuracoes ^> Aplicativos ^> Aliases de execucao.
+    call :logar "ERRO: Python 3.11+ ausente do PATH"
+    exit /b 1
+
+:python_ok
+    call :logar "python detectado: %PYTHON_CMD%"
+
+    if not exist "%PY%" (
+        call :logar "criando venv"
+        %PYTHON_CMD% -m venv "%RAIZ%venv" >> "%LOG%" 2>&1
+        if errorlevel 1 (
+            echo   [ERRO] Nao consegui criar o ambiente virtual.
+            call :logar "ERRO: criacao do venv falhou"
+            exit /b 1
+        )
+    )
+    if not exist "%PY%" (
+        echo   [ERRO] O Python do ambiente virtual nao foi criado.
+        call :logar "ERRO: python do venv ausente"
         exit /b 1
     )
-    call :logar "criando venv e instalando dependencias"
-    python -m venv "%RAIZ%venv" >> "%LOG%" 2>&1
+
+    call :logar "instalando dependencias"
     "%PY%" -m pip install --upgrade pip >> "%LOG%" 2>&1
     "%PY%" -m pip install -r "%RAIZ%requirements.txt" >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo   [ERRO] Falha ao instalar as dependencias Python.
+        call :logar "ERRO: pip install -r requirements.txt falhou"
+        exit /b 1
+    )
     "%PY%" -m pip install --no-deps rapidocr-onnxruntime >> "%LOG%" 2>&1
+    if errorlevel 1 call :logar "AVISO: rapidocr-onnxruntime nao instalado (OCR pode falhar)"
     "%PY%" -m pip install onnxruntime pyclipper shapely pyyaml six >> "%LOG%" 2>&1
+    if errorlevel 1 call :logar "AVISO: dependencias extras de OCR nao instaladas"
     "%PY%" -m playwright install chromium >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo   [ERRO] Falha ao baixar o Chromium do Playwright.
+        call :logar "ERRO: playwright install chromium falhou"
+        exit /b 1
+    )
     if not exist "%RAIZ%.env" copy /y "%RAIZ%.env.example" "%RAIZ%.env" >nul 2>&1
+    type nul > "%READY%"
     call :logar "instalacao concluida"
     exit /b 0
 

@@ -1,4 +1,4 @@
-"""Configuração central do AutoAgent.
+"""Configuração central do Climo (identificador interno: autoagent).
 
 Toda a configuração vem do arquivo ``.env`` na raiz do projeto (veja
 ``.env.example``). Este módulo não tem efeitos colaterais além de ler o
@@ -26,6 +26,16 @@ except ImportError as exc:  # pragma: no cover
 # Utilidades
 # --------------------------------------------------------------------------- #
 
+# Problemas encontrados ao interpretar variáveis. São expostos em
+# Config.warnings() para que um typo não desligue uma trava silenciosamente.
+_PROBLEMAS: list[str] = []
+
+
+def _registrar_problema(mensagem: str) -> None:
+    if mensagem not in _PROBLEMAS:
+        _PROBLEMAS.append(mensagem)
+
+
 def _env(name: str, default: str = "") -> str:
     """Lê uma variável de ambiente já carregada, sem espaços nas pontas."""
     return (os.getenv(name) or default).strip()
@@ -35,7 +45,16 @@ def _env_bool(name: str, default: bool = False) -> bool:
     raw = _env(name)
     if not raw:
         return default
-    return raw.lower() in {"1", "true", "sim", "yes", "on"}
+    valor = raw.strip().lower()
+    if valor in {"1", "true", "sim", "yes", "on"}:
+        return True
+    if valor in {"0", "false", "nao", "não", "no", "off"}:
+        return False
+    _registrar_problema(
+        f"{name}={raw!r} não é um booleano válido; usando o padrão {default!r}. "
+        "Valores aceitos: true/false, sim/nao, 1/0, on/off."
+    )
+    return default
 
 
 def _env_int(name: str, default: int) -> int:
@@ -45,7 +64,20 @@ def _env_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except ValueError:
+        _registrar_problema(
+            f"{name}={raw!r} não é um inteiro válido; usando o padrão {default!r}."
+        )
         return default
+
+
+def _env_port(name: str, default: int) -> int:
+    porta = _env_int(name, default)
+    if not 1 <= porta <= 65535:
+        _registrar_problema(
+            f"{name}={porta} está fora do intervalo 1..65535; usando o padrão {default}."
+        )
+        return default
+    return porta
 
 
 def _env_list(name: str) -> list[str]:
@@ -129,6 +161,9 @@ class Config:
     allowed_recipients: list[str] = field(default_factory=list)
     allowed_domains: list[str] = field(default_factory=list)
     allow_git_push: bool = True
+    # Aceitar senha em texto no JSON da ordem? Desligado por padrão; use o CLI
+    # "python cli.py credencial" para guardar no Cofre do Windows.
+    permitir_senha_em_ordem: bool = False
 
     # --- Integrações locais ---
     dsh_cmd: str = ""
@@ -150,9 +185,13 @@ class Config:
     inbox_port: int = 8787
     inbox_token: str = ""
 
+    # --- Navegador ---
+    browser_allow_file_urls: bool = False
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Config":
         """Carrega o ``.env`` e devolve a configuração pronta."""
+        _PROBLEMAS.clear()
         if env_file is None:
             env_file = Path(__file__).resolve().parent.parent / ".env"
         if env_file.exists():
@@ -160,7 +199,7 @@ class Config:
             # sobre o .env (permite testes e overrides pontuais sem editar o arquivo).
             load_dotenv(env_file, override=False)
 
-        base = Path(_env("AUTOAGENT_HOME", str(Path(__file__).resolve().parent.parent)))
+        base = Path(_env("CLIMO_HOME") or _env("AUTOAGENT_HOME", str(Path(__file__).resolve().parent.parent)))
 
         queue = _resolve(_env("QUEUE_DIR", "queue"), base)
 
@@ -186,19 +225,19 @@ class Config:
             model_deepseek_local=_env("MODEL_DEEPSEEK_LOCAL", "deepseek-r1:8b"),
             model_gemma_local=_env("MODEL_GEMMA_LOCAL", "gemma4:e4b-it-qat"),
             default_model=_env("DEFAULT_MODEL", "deepseek-api"),
-            llm_timeout_s=_env_int("LLM_TIMEOUT_S", 180),
-            llm_max_retries=_env_int("LLM_MAX_RETRIES", 3),
+            llm_timeout_s=max(1, _env_int("LLM_TIMEOUT_S", 180)),
+            llm_max_retries=max(0, _env_int("LLM_MAX_RETRIES", 3)),
             prefer_local_when_offline=_env_bool("PREFER_LOCAL_WHEN_OFFLINE", True),
-        llm_fallback_local=_env_bool("LLM_FALLBACK_LOCAL", True),
-            max_browser_steps=_env_int("MAX_BROWSER_STEPS", 20),
+            llm_fallback_local=_env_bool("LLM_FALLBACK_LOCAL", True),
+            max_browser_steps=max(1, _env_int("MAX_BROWSER_STEPS", 20)),
             browser_headless=_env_bool("BROWSER_HEADLESS", False),
-            task_timeout_s=_env_int("TASK_TIMEOUT_S", 900),
-            max_retries=_env_int("MAX_RETRIES", 2),
-            retry_backoff_s=_env_int("RETRY_BACKOFF_S", 30),
+            task_timeout_s=max(1, _env_int("TASK_TIMEOUT_S", 900)),
+            max_retries=max(0, _env_int("MAX_RETRIES", 2)),
+            retry_backoff_s=max(0, _env_int("RETRY_BACKOFF_S", 30)),
             max_parallel=max(1, _env_int("MAX_PARALLEL", 1)),
             fila_espera_s=max(0, _env_int("QUEUE_WAIT_S", 300)),
             token_economy_modo=_env_bool("TOKEN_ECONOMY_MODE", False),
-            retencao_dias=_env_int("RETENCAO_DIAS", 7),
+            retencao_dias=max(0, _env_int("RETENCAO_DIAS", 7)),
             ledger_max=max(100, _env_int("LEDGER_MAX", 1000)),
             alerta_2fa_telefone=_env("ALERTA_2FA_TELEFONE"),
             strict_signature=_env_bool("STRICT_SIGNATURE", False),
@@ -207,9 +246,10 @@ class Config:
             allowed_recipients=_env_list("ALLOWED_RECIPIENTS"),
             allowed_domains=_env_list("ALLOWED_DOMAINS"),
             allow_git_push=_env_bool("ALLOW_GIT_PUSH", True),
+            permitir_senha_em_ordem=_env_bool("ALLOW_ORDER_PASSWORDS", False),
             dsh_cmd=_env("DSH_CMD"),
             dsh_permission_mode=_env("DSH_PERMISSION_MODE", "danger-full-access"),
-            dsh_timeout_s=_env_int("DSH_TIMEOUT_S", 1800),
+            dsh_timeout_s=max(1, _env_int("DSH_TIMEOUT_S", 1800)),
             rea_path=_env("CAMINHO_REA"),
             bot_links_path=_env("CAMINHO_BOT_LINKS"),
             chrome_path=_env("CHROME_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
@@ -219,8 +259,9 @@ class Config:
             gui_failsafe=_env_bool("GUI_FAILSAFE", True),
             inbox_enabled=_env_bool("INBOX_ENABLED", False),
             inbox_host=_env("INBOX_HOST", "127.0.0.1"),
-            inbox_port=_env_int("INBOX_PORT", 8787),
+            inbox_port=_env_port("INBOX_PORT", 8787),
             inbox_token=_env("INBOX_TOKEN"),
+            browser_allow_file_urls=_env_bool("BROWSER_ALLOW_FILE_URLS", False),
         )
 
     # -- pastas -------------------------------------------------------------
@@ -253,7 +294,7 @@ class Config:
 
     def warnings(self) -> list[str]:
         """Problemas de configuração que não impedem o boot, mas devem ser vistos."""
-        problems: list[str] = []
+        problems: list[str] = list(_PROBLEMAS)
         if not self.deepseek_api_key:
             problems.append(
                 "DEEPSEEK_API_KEY ausente: tarefas com modelos 'deepseek-api' ou "
@@ -273,6 +314,38 @@ class Config:
                 "MODO IRRESTRITO ATIVO: ordens desta fila podem ler/escrever qualquer "
                 "caminho, executar PowerShell arbitrário e controlar o mouse/teclado. "
                 "Proteja o acesso à fila e ao inbox (token)."
+            )
+        if not self.strict_signature:
+            problems.append(
+                "STRICT_SIGNATURE=false: qualquer arquivo .json gravado na fila pode "
+                "executar tarefas sem HMAC. Ative QUEUE_SECRET+STRICT_SIGNATURE se a "
+                "pasta for sincronizada (Drive) ou acessível por terceiros."
+            )
+        if self.seguranca_restrita and not self.allowed_recipients:
+            problems.append(
+                "SEGURANCA_RESTRITA=true com ALLOWED_RECIPIENTS vazio: nenhum envio "
+                "de WhatsApp será permitido."
+            )
+        if self.seguranca_restrita and not self.allowed_domains:
+            problems.append(
+                "SEGURANCA_RESTRITA=true com ALLOWED_DOMAINS vazio: o navegador não "
+                "aceitará nenhum domínio."
+            )
+        if self.seguranca_restrita and self.dsh_permission_mode == "danger-full-access":
+            problems.append(
+                "SEGURANCA_RESTRITA=true com DSH_PERMISSION_MODE=danger-full-access: "
+                "o Climo vai forçar 'workspace-write' no motor de código."
+            )
+        if self.permitir_senha_em_ordem:
+            problems.append(
+                "ALLOW_ORDER_PASSWORDS=true: ordens JSON podem conter 'senha' em texto "
+                "claro. Prefira 'python cli.py credencial' e mantenha esta opção desligada."
+            )
+        if self.inbox_enabled and self.inbox_host not in {"127.0.0.1", "localhost", "::1"}:
+            problems.append(
+                f"INBOX_HOST={self.inbox_host}: o inbox fica exposto na rede e trafega "
+                "HTTP sem TLS. Use apenas atrás de um túnel autenticado (Tailscale/"
+                "Cloudflare Tunnel) e com token forte."
             )
         if not self.queue_dir.exists():
             problems.append(

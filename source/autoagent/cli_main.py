@@ -1,4 +1,4 @@
-"""Interface de linha de comando do AutoAgent.
+"""Interface de linha de comando do Climo.
 
     python cli.py doctor                 # diagnóstico do ambiente
     python cli.py validate ordem.json    # valida o schema
@@ -6,14 +6,17 @@
     python cli.py enqueue ordem.json     # joga na fila (o watcher executa)
     python cli.py status [id]            # último status / histórico
     python cli.py sign ordem.json        # adiciona assinatura HMAC
+    python cli.py credencial email       # guarda senha Google no Cofre do Windows
     python cli.py examples               # recria os exemplos na pasta exemplos/
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import importlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -49,7 +52,7 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
         print(f"{status} {texto}")
 
     print("=" * 68)
-    print(" DIAGNÓSTICO DO AMBIENTE — AutoAgent")
+    print(" DIAGNÓSTICO DO AMBIENTE — Climo")
     print("=" * 68)
 
     # Python
@@ -240,10 +243,20 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
     else:
         linha(WARN, "Ollama offline — modelos locais indisponíveis (o sistema degrada para a nuvem)")
     linha(
-        OK if config.llm_fallback_local else INFO,
+        OK if config.llm_fallback_local else WARN,
         "Fallback nuvem→local: "
         + ("ATIVO (se a nuvem falhar, tenta o Ollama)" if config.llm_fallback_local else "desligado"),
     )
+    if not config.strict_signature:
+        linha(
+            WARN,
+            "Fila sem autenticação HMAC (STRICT_SIGNATURE=false). "
+            "Ative QUEUE_SECRET+STRICT_SIGNATURE se a pasta for compartilhada/sincronizada.",
+        )
+    if config.seguranca_restrita and not config.allowed_domains:
+        linha(WARN, "Modo restrito sem ALLOWED_DOMAINS: nenhum domínio será acessado.")
+    if config.seguranca_restrita and not config.allowed_recipients:
+        linha(WARN, "Modo restrito sem ALLOWED_RECIPIENTS: nenhum WhatsApp será enviado.")
 
     # WhatsApp
     if checar_whatsapp:
@@ -293,7 +306,10 @@ def cmd_validate(config: Config, caminho: Path) -> int:
         return 1
     print(f"{OK} Ordem válida: {ordem.resumo}")
     if config.strict_signature:
-        print(f"{OK} Assinatura: {'válida' if ordem.verify(config.queue_secret) else 'AUSENTE/INVÁLIDA'}")
+        valida = ordem.verify(config.queue_secret)
+        print(f"{OK if valida else FAIL} Assinatura: {'válida' if valida else 'AUSENTE/INVÁLIDA'}")
+        if not valida:
+            return 1
     return 0
 
 
@@ -305,6 +321,10 @@ def cmd_run(config: Config, caminho: Path) -> int:
         print(f"{FAIL} Ordem inválida:")
         for erro in exc.erros:
             print(f"   - {erro}")
+        return 1
+
+    if config.strict_signature and not ordem.verify(config.queue_secret):
+        print(f"{FAIL} STRICT_SIGNATURE=true: assinatura HMAC ausente ou inválida.")
         return 1
 
     from autoagent.executor import Executor
@@ -322,7 +342,7 @@ def cmd_run(config: Config, caminho: Path) -> int:
     return 0 if relatorio.status == "SUCESSO" else 1
 
 
-def cmd_enqueue(config: Config, caminho: Path) -> int:
+def cmd_enqueue(config: Config, caminho: Path, *, force: bool = False) -> int:
     dados = _carregar(caminho)
     try:
         ordem = Order.parse(dados)
@@ -332,11 +352,27 @@ def cmd_enqueue(config: Config, caminho: Path) -> int:
             print(f"   - {erro}")
         return 1
 
+    if config.strict_signature and not ordem.verify(config.queue_secret):
+        print(f"{FAIL} STRICT_SIGNATURE=true: assinatura HMAC ausente ou inválida.")
+        return 1
+
     config.ensure_dirs()
     destino = config.queue_dir / f"{safe_filename(ordem.id)}.json"
-    if destino.exists():
-        print(f"{WARN} Já existe {destino}; sobrescrevendo.")
-    destino.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+    if destino.exists() and not force:
+        print(
+            f"{FAIL} Já existe uma ordem pendente em {destino}. "
+            "Use '--force' para substituir de forma atômica ou remova o arquivo."
+        )
+        return 1
+
+    temporario = destino.with_name(f".{destino.name}.{os.getpid()}.tmp")
+    try:
+        temporario.write_text(
+            json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        os.replace(temporario, destino)
+    finally:
+        temporario.unlink(missing_ok=True)
     print(f"{OK} Ordem '{ordem.id}' enfileirada em {destino}")
     print("   O watcher vai processar em segundos (se estiver rodando).")
     return 0
@@ -367,6 +403,25 @@ def cmd_status(config: Config, ordem_id: str) -> int:
             f"{item.get('id', '?'):<28} {item.get('tipo', '?'):<18} "
             f"{item.get('status', '?'):<10} {item.get('fim', '')[:19]:<20} {item.get('duracao_s', 0):>7}s"
         )
+    return 0
+
+
+def cmd_credencial(config: Config, conta: str) -> int:
+    """Guarda a senha do Google no Cofre do Windows, sem deixá-la em arquivo/ordem."""
+    if not conta.strip():
+        print(f"{FAIL} Informe o e-mail da conta.")
+        return 1
+    from autoagent.google_accounts import guardar_credencial
+
+    senha = getpass.getpass(f"Senha do Google para {conta} (não será exibida): ")
+    if not senha:
+        print(f"{FAIL} Senha vazia; nada foi gravado.")
+        return 1
+    try:
+        print(f"{OK} {guardar_credencial(conta, senha)}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"{FAIL} {exc}")
+        return 1
     return 0
 
 
@@ -440,15 +495,20 @@ EXEMPLOS: dict[str, dict] = {
         "tipo": "whatsapp_direto",
         "modelo": "gemma4-local",
         "destinatario": "5511999999999",
-        "mensagem": "Teste do AutoAgent.",
+        "mensagem": "Teste do Climo.",
     },
     "hibrido.json": {
         "id": "hibrido_demo",
         "tipo": "hibrido",
         "modelo": "deepseek-api",
         "pasta_projeto": "DashboardDemo",
-        "instrucao_codigo": "Crie um index.html com um contador em JavaScript.",
-        "instrucao_browser": "Abra file:/// e verifique se o contador aparece.",
+        "instrucao_codigo": (
+            "Crie um index.html com um contador em JavaScript e um servidor.py "
+            "que sirva a pasta na porta 8000."
+        ),
+        "instrucao_browser": (
+            "Abra http://localhost:8000 e verifique se o contador aparece."
+        ),
     },
     "dry_run_exemplo.json": {
         "id": "teste_dry_run",
@@ -476,7 +536,7 @@ EXEMPLOS: dict[str, dict] = {
             {"acao": "digitar", "texto": "notepad"},
             {"acao": "pressionar", "tecla": "enter"},
             {"acao": "esperar", "segundos": 1.5},
-            {"acao": "colar", "texto": "Escrito pelo AutoAgent via gui_actions (pyautogui + pyperclip)."},
+            {"acao": "colar", "texto": "Escrito pelo Climo via gui_actions (pyautogui + pyperclip)."},
         ],
     },
     "browser_perfil_principal.json": {
@@ -496,7 +556,7 @@ EXEMPLOS: dict[str, dict] = {
         "modo_economia": True,
         "max_steps": 8,
         "instrucao": (
-            "Abra o Notepad e escreva a frase 'AutoAgent no controle'. Depois pare."
+            "Abra o Notepad e escreva a frase 'Climo no controle'. Depois pare."
         ),
     },
     "captura_midia.json": {
@@ -670,7 +730,7 @@ def cmd_limpar(config: Config) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cli.py",
-        description="AutoAgent — orquestração autônoma remota (Cloud-to-Local AI Bridge)",
+        description="Climo — Auto Agent para Windows (ordens em linguagem natural → execução local)",
     )
     parser.add_argument("--queue", type=str, default="", help="sobrepõe QUEUE_DIR")
     sub = parser.add_subparsers(dest="comando", required=True)
@@ -686,12 +746,18 @@ def main(argv: list[str] | None = None) -> int:
 
     p_enqueue = sub.add_parser("enqueue", help="coloca a ordem na fila")
     p_enqueue.add_argument("arquivo", type=Path)
+    p_enqueue.add_argument(
+        "--force", action="store_true", help="substitui atomicamente uma ordem pendente com o mesmo id"
+    )
 
     p_status = sub.add_parser("status", help="status das ordens")
     p_status.add_argument("ordem_id", nargs="?", default="")
 
     p_sign = sub.add_parser("sign", help="assina a ordem com QUEUE_SECRET")
     p_sign.add_argument("arquivo", type=Path)
+
+    p_cred = sub.add_parser("credencial", help="guarda a senha do Google no Cofre do Windows")
+    p_cred.add_argument("conta", nargs="+", help="e-mail da conta Google")
 
     sub.add_parser("examples", help="cria JSONs de exemplo")
 
@@ -724,11 +790,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "run":
         return cmd_run(config, args.arquivo)
     if args.comando == "enqueue":
-        return cmd_enqueue(config, args.arquivo)
+        return cmd_enqueue(config, args.arquivo, force=args.force)
     if args.comando == "status":
         return cmd_status(config, args.ordem_id)
     if args.comando == "sign":
         return cmd_sign(config, args.arquivo)
+    if args.comando == "credencial":
+        return cmd_credencial(config, " ".join(args.conta))
     if args.comando == "examples":
         return cmd_examples(config)
     if args.comando == "running":

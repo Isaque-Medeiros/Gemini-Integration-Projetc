@@ -36,8 +36,8 @@ log = get_logger("watcher")
 
 BANNER = r"""
 +---------------------------------------------------------------+
-|   AUTOAGENT - SISTEMA AUTONOMO REMOTO                         |
-|   Escutando a fila de ordens e executando no Windows          |
+|   CLIMO - AUTO AGENT PARA WINDOWS                             |
+|   Escutando a fila de ordens e executando no seu PC           |
 +---------------------------------------------------------------+
 """
 
@@ -114,8 +114,11 @@ def _polling_loop(processador: QueueProcessor, fila: "queue_lib.Queue[Path]", pa
 
     checar_estranhos()  # avisa já no boot (o arquivo pode estar esperando)
     while not parar.wait(intervalo):
-        for arquivo in processador.pendentes():
-            fila.put(arquivo)
+        try:
+            for arquivo in processador.pendentes():
+                fila.put(arquivo)
+        except Exception:  # noqa: BLE001 - polling não pode morrer
+            log.exception("Falha na varredura periódica da fila")
         checar_estranhos()
 
 
@@ -130,35 +133,40 @@ def _heartbeat(config, parar: threading.Event, estado: dict) -> None:
 
     while True:
         batidas += 1
-        try:
-            destino.write_text(
-                json.dumps(
-                    {
-                        **estado,
-                        "vivo_em": datetime.now().isoformat(timespec="seconds"),
-                        "pid": os.getpid(),
-                        "fila": str(config.queue_dir),
-                        "batidas": batidas,
-                        "pendentes": len(
-                            [p for p in config.queue_dir.glob("*.json") if not p.name.startswith("~")]
-                        )
-                        if config.queue_dir.exists()
-                        else 0,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
+        payload = {
+            **estado,
+            "vivo_em": datetime.now().isoformat(timespec="seconds"),
+            "pid": os.getpid(),
+            "fila": str(config.queue_dir),
+            "batidas": batidas,
+            "pendentes": len(
+                [p for p in config.queue_dir.glob("*.json") if not p.name.startswith("~")]
             )
+            if config.queue_dir.exists()
+            else 0,
+        }
+        texto = json.dumps(payload, ensure_ascii=False, indent=2)
+        temp = destino.with_name(f".{destino.name}.{os.getpid()}.tmp")
+        try:
+            temp.write_text(texto, encoding="utf-8")
+            try:
+                temp.replace(destino)
+            except PermissionError:
+                # O Drive/antivírus pode segurar o arquivo; grava direto.
+                destino.write_text(texto, encoding="utf-8")
+                temp.unlink(missing_ok=True)
         except OSError:
-            pass
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
         if parar.wait(30):
             return
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Vigilante da fila do AutoAgent")
+    parser = argparse.ArgumentParser(description="Vigilante da fila do Climo")
     parser.add_argument("--once", action="store_true", help="processa a fila atual e sai")
     parser.add_argument("--poll", type=int, default=10, help="intervalo do polling em segundos (padrão: 10)")
     parser.add_argument("--queue", type=str, default="", help="sobrepõe QUEUE_DIR")
@@ -214,14 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     for aviso in config.warnings():
         log.warning(aviso)
 
-    processador = QueueProcessor(config)
-
-    if args.once:
-        recuperadas = processador.recuperar_em_processamento()
-        total = processador.drenar()
-        log.info("Processamento único concluído (%d recuperadas, %d executadas).", recuperadas, total)
-        return 0
-
+    # A trava é adquirida ANTES do --once para que um processamento avulso
+    # nunca dispute a mesma fila com o watcher que já está em execução.
     trava = SingleInstance(config.state_dir / "watcher.lock", config.queue_dir)
     if not trava.acquire():
         log.error(
@@ -230,6 +232,17 @@ def main(argv: list[str] | None = None) -> int:
             config.queue_dir,
         )
         return 2
+
+    processador = QueueProcessor(config)
+
+    if args.once:
+        try:
+            recuperadas = processador.recuperar_em_processamento()
+            total = processador.drenar()
+            log.info("Processamento único concluído (%d recuperadas, %d executadas).", recuperadas, total)
+            return 0
+        finally:
+            trava.release()
 
     parar = threading.Event()
     fila: "queue_lib.Queue[Path | None]" = queue_lib.Queue()
@@ -250,7 +263,9 @@ def main(argv: list[str] | None = None) -> int:
         if recuperadas:
             log.info("%d ordem(ns) recuperada(s) de execução anterior.", recuperadas)
 
-        worker = threading.Thread(target=_worker, args=(fila, processador, parar), name="worker-tarefas", daemon=True)
+        # O worker NÃO é daemon: no encerramento esperamos a tarefa atual
+        # terminar antes de liberar o mutex, para não reexecutar efeitos parciais.
+        worker = threading.Thread(target=_worker, args=(fila, processador, parar), name="worker-tarefas")
         worker.start()
 
         polling = threading.Thread(
@@ -280,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
         if observer is not None:
             observer.stop()
             observer.join(timeout=5)
+
+        if worker.is_alive():
+            log.info("Aguardando a tarefa em andamento terminar antes de sair...")
+            worker.join()
     finally:
         trava.release()
         log.info("Watcher encerrado.")

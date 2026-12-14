@@ -238,7 +238,14 @@ class GravadorVideo:
         if self._thread is None:
             return None
         self._parar.set()
-        self._thread.join(timeout=10)
+        thread = self._thread
+        thread.join(timeout=15)
+        if thread.is_alive():
+            # A thread ainda pode estar com o writer aberto. Não devolve um MP4
+            # possivelmente corrompido; mantém o handle para não iniciar outro.
+            self._erro = "a thread de gravação não terminou a tempo"
+            log.error("Gravação ainda ativa após 15s; vídeo não será retornado.")
+            return None
         self._thread = None
 
         if self._erro:
@@ -327,7 +334,7 @@ def executar_captura_midia(ordem, config: Config) -> tuple[str, list[str]]:
 
         from .tasks.whatsapp import enviar_whatsapp_direto
 
-        mensagem = (getattr(ordem, "mensagem", "") or "").strip() or f"Captura do AutoAgent ({ordem.id})"
+        mensagem = (getattr(ordem, "mensagem", "") or "").strip() or f"Captura do Climo ({ordem.id})"
         envio = enviar_whatsapp_direto(
             destinatario=destinatario,
             mensagem=mensagem,

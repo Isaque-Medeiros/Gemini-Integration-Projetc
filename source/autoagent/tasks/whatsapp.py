@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..config import Config
 from ..logging_setup import get_logger
-from ..security import validate_recipient
+from ..security import normalizar_contato, validate_recipient
 
 log = get_logger("task.whatsapp")
 
@@ -32,6 +32,11 @@ SELETORES = {
         '[aria-label="Lista de conversas"]',
         '[data-testid="chat-list"]',
         "div[role='grid']",
+    ],
+    "cabecalho_conversa": [
+        '#main header [data-testid="conversation-info-header-chat-title"]',
+        '#main header span[dir="auto"]',
+        "#main header",
     ],
     "qr_code": [
         'canvas[aria-label*="Scan" i]',
@@ -193,6 +198,107 @@ def _apenas_digitos(texto: str) -> str:
     return "".join(ch for ch in texto if ch.isdigit())
 
 
+def _titulo_conversa(page) -> str:
+    """Nome/número exibido no cabeçalho do chat aberto."""
+    for seletor in SELETORES["cabecalho_conversa"]:
+        try:
+            locator = page.locator(seletor).first
+            if locator.count() == 0:
+                continue
+            texto = " ".join(locator.inner_text(timeout=1500).split())
+            if texto:
+                return texto[:160]
+        except Exception:  # noqa: BLE001 - seletor varia entre builds
+            continue
+    return ""
+
+
+def _parece_contato(titulo: str, destinatario: str) -> bool:
+    """Confere se o cabeçalho do chat é o contato/número pedido."""
+    if not titulo:
+        return False
+    alvo = normalizar_contato(destinatario)
+    candidato = normalizar_contato(titulo)
+    if not alvo:
+        return False
+    if alvo == candidato:
+        return True
+    digitos = _apenas_digitos(destinatario)
+    if len(digitos) >= 8:
+        digitos_titulo = _apenas_digitos(titulo)
+        return digitos[-8:] in digitos_titulo or (
+            len(digitos_titulo) >= 8 and digitos_titulo[-8:] in digitos
+        )
+    return False
+
+
+def _resultado_menciona(texto: str, destinatario: str) -> bool:
+    """Heurística para filtrar resultados da busca antes de clicar."""
+    alvo = normalizar_contato(destinatario)
+    if alvo and alvo in normalizar_contato(texto):
+        return True
+    digitos = _apenas_digitos(destinatario)
+    if len(digitos) >= 8:
+        return digitos[-8:] in _apenas_digitos(texto)
+    return False
+
+
+def _itens_busca(page):
+    """Lista de resultados da busca; prefere o painel esquerdo (#pane-side)."""
+    try:
+        painel = page.locator("#pane-side")
+        if painel.count() > 0:
+            return painel.get_by_role("listitem")
+    except Exception:  # noqa: BLE001
+        pass
+    return page.get_by_role("listitem")
+
+
+def _resultados_busca(page, destinatario: str) -> list[int]:
+    itens = _itens_busca(page)
+    try:
+        total = itens.count()
+    except Exception:  # noqa: BLE001
+        return []
+    achados: list[int] = []
+    for indice in range(min(total, 20)):
+        try:
+            texto = itens.nth(indice).inner_text(timeout=1200)
+        except Exception:  # noqa: BLE001
+            continue
+        if _resultado_menciona(texto, destinatario):
+            achados.append(indice)
+    return achados
+
+
+def _consultar_contato(page, busca, destinatario: str) -> None:
+    busca.click()
+    page.wait_for_timeout(250)
+    try:
+        busca.fill(destinatario)
+    except Exception:  # noqa: BLE001
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        busca.fill(destinatario)
+    page.wait_for_timeout(1800)
+
+
+def _confirmar_envio(page, caixa, mensagem: str) -> None:
+    """Confirmação simples: a caixa deve ficar vazia depois do envio."""
+    page.wait_for_timeout(2500)
+    if not mensagem.strip():
+        return
+    try:
+        restante = " ".join(caixa.inner_text(timeout=1500).split())
+    except Exception:  # noqa: BLE001 - DOM mudou; não falha só por isso
+        return
+    trecho = " ".join(mensagem.split())[:40]
+    if restante and trecho and trecho in restante:
+        raise WhatsAppError(
+            "A mensagem ainda está na caixa de texto; o envio não foi confirmado."
+        )
+
+
 def _digitar(page, locator, texto: str) -> None:
     """Preenche um contenteditable de forma resiliente."""
     locator.click()
@@ -289,12 +395,20 @@ def _enviar_por_url(page, digitos: str, mensagem: str, config: Config) -> str:
             f"(reescaneie o QR Code) ou layout novo. Evidência: {imagem or '(sem screenshot)'}"
         )
 
+    titulo = _titulo_conversa(page)
+    if titulo and not _parece_contato(titulo, digitos):
+        raise WhatsAppError(
+            f"O chat aberto ('{titulo}') não corresponde ao número {digitos}. "
+            "Envio cancelado."
+        )
+
+    _digitar(page, caixa, mensagem)
     botao = _primeiro(page, "botao_enviar", timeout_ms=5000)
     if botao is None:
         page.keyboard.press("Enter")
     else:
         botao.click()
-    page.wait_for_timeout(2500)
+    _confirmar_envio(page, caixa, mensagem)
     log.info("WhatsApp: mensagem enviada por URL para %s", digitos)
     return f"Mensagem enviada diretamente para {digitos}."
 
@@ -313,7 +427,7 @@ def _enviar_por_busca(
         imagem = _screenshot(page, config.logs_dir, "whatsapp_nao_logado")
         raise WhatsAppError(
             "WhatsApp Web não está logado neste perfil. Abra o Chrome com "
-            r"--user-data-dir=C:\AutoAgent\ChromeProfile, escaneie o QR Code e tente de novo. "
+            r"--user-data-dir=<pasta do Climo>\ChromeProfile, escaneie o QR Code e tente de novo. "
             f"Evidência: {imagem or '(sem screenshot)'}"
         )
 
@@ -321,22 +435,41 @@ def _enviar_por_busca(
     if busca is None:
         raise WhatsAppError("Barra de pesquisa do WhatsApp não encontrada (layout novo?).")
 
-    busca.click()
-    page.wait_for_timeout(300)
-    try:
-        busca.fill("")
-    except Exception:  # noqa: BLE001
-        page.keyboard.press("Control+A")
-        page.keyboard.press("Backspace")
-    busca.fill(destinatario)
-    page.wait_for_timeout(2000)
+    _consultar_contato(page, busca, destinatario)
+    tentativas = 0
+    cabecalho_ok = ""
+    vistos: set[str] = set()
+    while tentativas < 5:
+        _consultar_contato(page, busca, destinatario)
+        candidatos = _resultados_busca(page, destinatario)
+        if not candidatos:
+            break
+        if tentativas >= len(candidatos):
+            break
+        indice = candidatos[tentativas]
+        tentativas += 1
+        try:
+            _itens_busca(page).nth(indice).click(timeout=8000)
+        except Exception:  # noqa: BLE001
+            continue
+        page.wait_for_timeout(1200)
+        titulo = _titulo_conversa(page)
+        if _parece_contato(titulo, destinatario):
+            cabecalho_ok = titulo
+            break
+        if titulo:
+            vistos.add(titulo)
 
-    # Clica no primeiro resultado de conversa (evita abrir "Nova conversa").
-    try:
-        page.get_by_role("listitem").first.click(timeout=8000)
-    except Exception:  # noqa: BLE001
-        page.keyboard.press("Enter")
-    page.wait_for_timeout(1500)
+    if not cabecalho_ok:
+        imagem = _screenshot(page, config.logs_dir, "whatsapp_sem_chat")
+        detalhe = (
+            f" Cabeçalhos vistos: {', '.join(sorted(vistos))}." if vistos else ""
+        )
+        raise WhatsAppError(
+            f"Não consegui confirmar a conversa de '{destinatario}'."
+            + detalhe
+            + f" Evidência: {imagem or '(sem screenshot)'}"
+        )
 
     caixa = _primeiro(page, "caixa_mensagem", timeout_ms=20_000)
     if caixa is None:
@@ -356,7 +489,7 @@ def _enviar_por_busca(
         page.keyboard.press("Enter")
     else:
         botao.click()
-    page.wait_for_timeout(2500)
+    _confirmar_envio(page, caixa, mensagem)
     log.info("WhatsApp: mensagem enviada para '%s'", destinatario)
     return f"Mensagem enviada para '{destinatario}'."
 

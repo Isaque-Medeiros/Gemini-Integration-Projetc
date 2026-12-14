@@ -110,10 +110,20 @@ class Executor:
             relatorio.artefatos = artefatos
             relatorio.sumario = self._sumarizar(ordem, saida)
         except Exception as exc:  # noqa: BLE001 - qualquer falha vira relatório
-            relatorio.status = "ERRO"
+            status_exc = getattr(exc, "status", None)
+            if status_exc not in {"ERRO", "PARCIAL", "TIMEOUT"}:
+                status_exc = "TIMEOUT" if "timeout" in type(exc).__name__.lower() else "ERRO"
+            relatorio.status = status_exc
             relatorio.erro = f"{type(exc).__name__}: {exc}"
-            relatorio.detalhes = traceback.format_exc()
-            relatorio.artefatos = artefatos
+            saida_exc = getattr(exc, "saida", None)
+            relatorio.detalhes = (
+                saida_exc if isinstance(saida_exc, str) and saida_exc else traceback.format_exc()
+            )
+            artefatos_exc = getattr(exc, "artefatos", None)
+            if isinstance(artefatos_exc, list):
+                relatorio.artefatos = list(dict.fromkeys([*artefatos, *artefatos_exc]))
+            else:
+                relatorio.artefatos = artefatos
             log.exception("Falha na ordem %s", ordem.id)
         finally:
             # Fecha a gravação mesmo em erro, preservando a evidência.
@@ -177,6 +187,7 @@ class Executor:
                 usar_perfil_principal=ordem.usar_perfil_principal,
                 modo_economia=economia,
                 prazo=prazo,
+                allowed_domains=ordem.allowed_domains,
             )
             if not resultado.sucesso:
                 # "finish" não é sinônimo de sucesso: login wall/models que
@@ -189,22 +200,24 @@ class Executor:
             return resultado.resumo(), artefatos + resultado.screenshots
 
         if tipo == "codigo":
+            restante = max(1, int(prazo - time.monotonic())) if prazo else ordem.timeout_s
             saida = rodar_harness_desenvolvimento(
                 ordem.instrucao,
                 cfg,
-                modelo=ordem.modelo,
+                modelo=modelo,
                 pasta_projeto=ordem.pasta_projeto,
                 usar_rea=ordem.usar_rea,
                 publicar_git=ordem.publicar_git,
                 nome_repo=ordem.nome_repo,
-                timeout_s=ordem.timeout_s,
+                timeout_s=restante,
                 dry_run=ordem.dry_run,
             )
             projeto = destino_do_projeto(ordem.pasta_projeto, cfg)
             return saida, artefatos + ([str(projeto)] if projeto.exists() else [])
 
         if tipo == "system_shell":
-            saida, artefatos = rodar_system_shell(ordem, cfg)
+            restante = max(1, int(prazo - time.monotonic())) if prazo else None
+            saida, artefatos = rodar_system_shell(ordem, cfg, timeout_s=restante)
             return saida, artefatos
 
         if tipo == "desktop_jarvis":
@@ -227,7 +240,8 @@ class Executor:
         if tipo == "system_guardian":
             from .system_guardian import executar_system_guardian
 
-            return executar_system_guardian(ordem, cfg)
+            restante = max(1, int(prazo - time.monotonic())) if prazo else None
+            return executar_system_guardian(ordem, cfg, timeout_s=restante)
 
         if tipo == "script_local":
             # Valida cedo, antes de qualquer efeito colateral
@@ -246,11 +260,13 @@ class Executor:
                     f"Anexo: {ordem.anexo or '(nenhum)'}",
                     artefatos,
                 )
+            restante = max(1, int(prazo - time.monotonic())) if prazo else 90
             saida = enviar_whatsapp_direto(
                 destinatario=ordem.destinatario,
                 mensagem=ordem.mensagem,
                 config=cfg,
                 caminho_anexo=ordem.anexo or None,
+                timeout_s=min(90, restante),
                 usar_perfil_principal=ordem.usar_perfil_principal,
             )
             return saida, artefatos
@@ -260,15 +276,14 @@ class Executor:
                 cfg.logs_dir / "docs" / f"doc_{safe_filename(ordem.id)}.docx"
             )
             if ordem.dry_run:
-                doc_path = criar_documento_docx(
-                    caminho_doc, ordem.titulo_doc, ordem.paragrafos, cfg, subtitulo=ordem.id
-                )
                 return (
-                    "[DRY-RUN] Documento gerado, WhatsApp NÃO enviado.\n"
-                    f"Documento: {doc_path}\n"
+                    "[DRY-RUN] Nada foi criado nem enviado.\n"
+                    f"Documento que seria gerado: {caminho_doc}\n"
+                    f"Título: {ordem.titulo_doc}\n"
+                    f"Parágrafos: {len(ordem.paragrafos)}\n"
                     f"Destinatário: {ordem.destinatario}\n"
                     f"Mensagem: {ordem.mensagem[:300]}",
-                    [str(doc_path)],
+                    [],
                 )
             doc_path = criar_documento_docx(
                 caminho_doc, ordem.titulo_doc, ordem.paragrafos, cfg, subtitulo=ordem.id
@@ -276,7 +291,7 @@ class Executor:
             artefatos.append(str(doc_path))
             saida_zap = enviar_whatsapp_direto(
                 destinatario=ordem.destinatario,
-                mensagem=ordem.mensagem or "Documento enviado pelo AutoAgent.",
+                mensagem=ordem.mensagem or "Documento enviado pelo Climo.",
                 config=cfg,
                 caminho_anexo=doc_path,
                 usar_perfil_principal=ordem.usar_perfil_principal,
@@ -315,8 +330,16 @@ class Executor:
                 usar_perfil_principal=ordem.usar_perfil_principal,
                 modo_economia=economia,
                 prazo=prazo,
+                allowed_domains=ordem.allowed_domains,
             )
             artefatos += resultado_browser.screenshots
+            if not resultado_browser.sucesso:
+                from .tasks.browser import BrowserError
+
+                raise BrowserError(
+                    "Etapa de navegação do hibrido NÃO concluiu o objetivo.\n\n"
+                    + resultado_browser.resumo()
+                )
             return (
                 "--- ETAPA CÓDIGO ---\n"
                 + saida_codigo

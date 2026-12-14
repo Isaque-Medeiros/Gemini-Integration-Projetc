@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Assina o instalador Climo com um certificado de assinatura de codigo (PFX).
 
@@ -8,11 +8,11 @@
 
 .EXAMPLE
     .\tools\sign-installer.ps1 -PfxPath ".\certificado.pfx" -Password "SuaSenha"
-    .\tools\sign-installer.ps1 -FilePath ".\downloads\Climo-Setup-3.2.0.exe" -PfxPath ".\certificado.pfx" -Password "SuaSenha"
+    .\tools\sign-installer.ps1 -FilePath ".\downloads\Climo-Setup-3.3.0.exe" -PfxPath ".\certificado.pfx" -Password "SuaSenha"
 #>
 [CmdletBinding()]
 param(
-    [string]$FilePath = (Join-Path $PSScriptRoot '..\downloads\Climo-Setup-3.2.0.exe'),
+    [string]$FilePath = (Join-Path $PSScriptRoot '..\downloads\Climo-Setup-3.3.0.exe'),
     [Parameter(Mandatory = $true)]
     [string]$PfxPath,
     [Parameter(Mandatory = $true)]

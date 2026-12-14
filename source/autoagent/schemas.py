@@ -465,12 +465,11 @@ class Order:
 
     def to_safe_dict(self) -> dict[str, Any]:
         """Versão redigida para relatório (sem assinatura nem segredos)."""
-        sigilosos = {"assinatura", "senha", "token", "queue_secret"}
-        return {
-            k: ("***" if k in sigilosos and v else v)
-            for k, v in self._raw.items()
-            if k not in {"assinatura"}
-        }
+        from .security import redact_sensitive
+
+        dados = redact_sensitive(dict(self._raw))
+        dados.pop("assinatura", None)
+        return dados
 
 
 # --------------------------------------------------------------------------- #

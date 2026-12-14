@@ -1,4 +1,4 @@
-"""Logging estruturado do AutoAgent.
+"""Logging estruturado do Climo.
 
 Dois destinos:
   * ``logs/autoagent.log`` — arquivo rotativo (1 MB x 5) com tudo.

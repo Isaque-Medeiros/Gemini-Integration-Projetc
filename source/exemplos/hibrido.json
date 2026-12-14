@@ -3,6 +3,6 @@
   "tipo": "hibrido",
   "modelo": "deepseek-api",
   "pasta_projeto": "DashboardDemo",
-  "instrucao_codigo": "Crie um index.html com um contador em JavaScript.",
-  "instrucao_browser": "Abra file:/// e verifique se o contador aparece."
+  "instrucao_codigo": "Crie um index.html com um contador em JavaScript e um servidor.py que sirva a pasta na porta 8000.",
+  "instrucao_browser": "Abra http://localhost:8000 e verifique se o contador aparece."
 }

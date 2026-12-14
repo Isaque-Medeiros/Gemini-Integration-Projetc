@@ -1,4 +1,4 @@
-# Climo — Guia de Assinatura de Código
+﻿# Climo — Guia de Assinatura de Código
 
 ## 1. Por que o Windows mostra “Fornecedor Desconhecido”
 
@@ -28,20 +28,20 @@ Depois de obter o certificado (PFX ou HSM/assinatura em nuvem), assine com times
 ```powershell
 signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
   /f "certificado.pfx" /p "SENHA_DO_CERTIFICADO" `
-  "downloads\Climo-Setup-3.2.0.exe"
+  "downloads\Climo-Setup-3.3.0.exe"
 ```
 
 Se usar certificado no cofre do Windows (em vez de PFX):
 
 ```powershell
 signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-  /sha1 "<THUMBPRINT>" "downloads\Climo-Setup-3.2.0.exe"
+  /sha1 "<THUMBPRINT>" "downloads\Climo-Setup-3.3.0.exe"
 ```
 
 Verificar:
 
 ```powershell
-Get-AuthenticodeSignature "downloads\Climo-Setup-3.2.0.exe" | Format-List Status, StatusMessage, SignerCertificate
+Get-AuthenticodeSignature "downloads\Climo-Setup-3.3.0.exe" | Format-List Status, StatusMessage, SignerCertificate
 ```
 
 Depois de assinar, recalcule o SHA-256 e atualize o site.

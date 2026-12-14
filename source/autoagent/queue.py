@@ -30,7 +30,12 @@ from .executor import Executor
 from .logging_setup import get_logger
 from .reporter import Reporter, TaskReport
 from .schemas import Order, OrderValidationError
-from .security import safe_filename
+from .security import (
+    redact_json_text,
+    redact_sensitive,
+    safe_filename,
+    strip_sensitive,
+)
 
 log = get_logger("queue")
 
@@ -159,6 +164,7 @@ class QueueProcessor:
         self.reporter = reporter or Reporter(config)
         self.executor = executor or Executor(config, reporter=self.reporter)
         self._ledger_path = config.state_dir / "ledger.json"
+        self._ledger_backup = config.state_dir / "ledger.json.bak"
         self._ledger_lock = threading.Lock()
 
     # -- ledger -------------------------------------------------------------
@@ -168,12 +174,38 @@ class QueueProcessor:
             return {}
         try:
             return json.loads(self._ledger_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError) as exc:
+            log.error("Ledger de idempotência ilegível (%s).", exc)
+            # Preserva o arquivo problemático para investigação e tenta o backup.
+            try:
+                shutil.copy2(
+                    self._ledger_path,
+                    self._ledger_path.with_name(f"ledger.corrupt.{int(time.time())}.json"),
+                )
+            except OSError:
+                pass
+            if self._ledger_backup.exists():
+                try:
+                    backup = json.loads(self._ledger_backup.read_text(encoding="utf-8"))
+                    log.warning("Usando backup do ledger: %s", self._ledger_backup.name)
+                    return backup
+                except (json.JSONDecodeError, OSError):
+                    log.error("Backup do ledger também está ilegível: %s", self._ledger_backup)
+            log.critical(
+                "Sem ledger legível: ordens antigas com o mesmo id podem ser "
+                "reexecutadas. Verifique %s.",
+                self._ledger_path,
+            )
             return {}
 
     def _gravar_ledger(self, dados: dict[str, Any]) -> None:
         temp = self._ledger_path.with_suffix(".tmp")
         temp.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+        if self._ledger_path.exists():
+            try:
+                shutil.copy2(self._ledger_path, self._ledger_backup)
+            except OSError:
+                log.warning("Não consegui atualizar o backup do ledger.")
         temp.replace(self._ledger_path)
 
     def ja_processada(self, ordem_id: str) -> dict[str, Any] | None:
@@ -299,20 +331,25 @@ class QueueProcessor:
         anterior = self.ja_processada(ordem.id)
         if anterior and anterior.get("status") in {"SUCESSO", "PARCIAL"}:
             log.warning("Ordem %s já processada (%s); movendo sem reexecutar.", ordem.id, anterior.get("status"))
-            destino = self._mover(caminho, self.config.done_dir)
+            destino = self._arquivar_seguro(caminho, self.config.done_dir)
+            # Não sobrescreve o relatório original: usa um id próprio para a
+            # evidência de duplicidade.
             relatorio = TaskReport(
-                ordem_id=ordem.id,
+                ordem_id=f"{ordem.id}__duplicada_{int(time.time())}",
                 tipo=ordem.tipo,
                 modelo=ordem.modelo,
                 status="DUPLICADA",
-                sumario=f"Ordem já executada em {anterior.get('quando', '?')}.",
-                detalhes=f"Arquivo arquivado em {destino}",
+                sumario=f"Ordem original {ordem.id} já executada em {anterior.get('quando', '?')}.",
+                detalhes=f"Arquivo duplicado arquivado em {destino}",
             )
             self.reporter.save(relatorio)
             return relatorio
 
         # -- reivindicar -----------------------------------------------------
         reivindicado = self._mover(caminho, self.config.processing_dir)
+        # O arquivo em Processando pode sobreviver a uma queda. Remove dele os
+        # segredos (senha/token) mantendo a assinatura para permitir recuperação.
+        self._sanitizar_arquivo(reivindicado, dados, remover=True)
         log.info("Ordem %s reivindicada: %s", ordem.id, reivindicado.name)
 
         # -- executar (com retentativas para falhas transitórias) -------------
@@ -337,7 +374,9 @@ class QueueProcessor:
         # -- arquivar --------------------------------------------------------
         destino_dir = self.config.done_dir if relatorio.status == "SUCESSO" else self.config.failed_dir
         if reivindicado.exists():
-            self._mover(reivindicado, destino_dir, nome=f"{safe_filename(ordem.id)}.json")
+            self._arquivar_seguro(
+                reivindicado, destino_dir, nome=f"{safe_filename(ordem.id)}.json"
+            )
 
         self._registrar(
             ordem.id,
@@ -362,11 +401,17 @@ class QueueProcessor:
     CLASSES_PERMANENTES = (
         "DesktopError",
         "SystemShellError",
+        "SystemShellCommandError",
+        "SystemShellTimeout",
+        "BrowserError",
+        "BrowserTimeout",
         "MediaError",
         "ChromeError",
         "GoogleAccountsError",
         "GuardianError",
+        "GuardianTimeout",
         "CodeEngineError",
+        "CodeEngineTimeout",
         "OrderValidationError",
         "PathNotAllowed",
         "WhatsAppError",
@@ -422,6 +467,36 @@ class QueueProcessor:
             origem.unlink(missing_ok=True)
         return destino
 
+    def _sanitizar_arquivo(
+        self, caminho: Path, dados: dict[str, Any] | None = None, *, remover: bool = False
+    ) -> None:
+        """Redige (ou remove) segredos gravados em um arquivo de ordem."""
+        if not caminho.exists():
+            return
+        try:
+            if dados is not None:
+                conteudo = strip_sensitive(dados) if remover else redact_sensitive(dados)
+                texto = json.dumps(conteudo, ensure_ascii=False, indent=2)
+            else:
+                texto = redact_json_text(
+                    caminho.read_text(encoding="utf-8", errors="replace")
+                )
+            temp = caminho.with_name(f".{caminho.name}.{os.getpid()}.tmp")
+            temp.write_text(texto, encoding="utf-8")
+            temp.replace(caminho)
+        except (OSError, TypeError, ValueError) as exc:
+            log.warning("Não consegui sanitizar %s: %s", caminho.name, exc)
+
+    def _arquivar_seguro(
+        self,
+        origem: Path,
+        destino_dir: Path,
+        nome: str | None = None,
+    ) -> Path:
+        """Sanitiza antes de arquivar, para que senhas não fiquem no Drive."""
+        self._sanitizar_arquivo(origem)
+        return self._mover(origem, destino_dir, nome=nome)
+
     def _falhar_validacao(
         self,
         caminho: Path,
@@ -443,7 +518,7 @@ class QueueProcessor:
             detalhes=f"Arquivo: {caminho.name}",
         )
         self.reporter.save(relatorio)
-        destino = self._mover(caminho, self.config.failed_dir)
+        destino = self._arquivar_seguro(caminho, self.config.failed_dir)
         with destino.with_suffix(".erro.txt").open("w", encoding="utf-8") as fh:
             fh.write("\n".join(erros))
         return relatorio
@@ -460,7 +535,14 @@ class QueueProcessor:
             ]
         except OSError:
             return []
-        return sorted(arquivos, key=lambda p: p.stat().st_mtime)
+        datados: list[tuple[float, Path]] = []
+        for caminho in arquivos:
+            try:
+                datados.append((caminho.stat().st_mtime, caminho))
+            except OSError:
+                # O worker/watchdog pode mover o arquivo entre iterdir e stat.
+                continue
+        return [caminho for _, caminho in sorted(datados, key=lambda par: par[0])]
 
     def arquivos_nao_ordem(self) -> list[Path]:
         """Arquivos na fila que não são ordens JSON (.gdoc, .md, .txt...)."""

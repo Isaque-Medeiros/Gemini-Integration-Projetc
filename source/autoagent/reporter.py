@@ -1,4 +1,4 @@
-"""Relatórios e telemetria do AutoAgent (Camada 5).
+"""Relatórios e telemetria do Climo (Camada 5).
 
 Para cada ordem processada geramos:
   * ``Relatorios/relatorio_<id>.md`` — legível pelo Gemini/humano no Drive.
@@ -131,7 +131,7 @@ class TaskReport:
         if self.artefatos:
             linhas += ["", "## Artefatos", ""]
             linhas += [f"- `{a}`" for a in self.artefatos]
-        linhas += ["", "---", f"_Gerado por AutoAgent em {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}_", ""]
+        linhas += ["", "---", f"_Gerado por Climo em {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}_", ""]
         return "\n".join(linhas)
 
 
@@ -234,7 +234,7 @@ class Reporter:
         percentual = round(100 * economizados / total, 1) if total else 0.0
 
         linhas = [
-            "# Status das Tarefas — AutoAgent",
+            "# Status das Tarefas — Climo",
             "",
             f"_Atualizado em {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}_",
             "",

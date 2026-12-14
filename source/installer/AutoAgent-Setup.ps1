@@ -67,7 +67,7 @@ $fornecedor = "Isaque de Medeiros Pinto"
 $cnpj = "69.410.752/0001-27"
 $githubPerfil = "https://github.com/Isaque-Medeiros"
 $contato = "medeirosisaque765@gmail.com"
-$versaoTela = "3.2.0"
+$versaoTela = "3.3.0"
 $iconeSetup = Join-Path $PSScriptRoot "Climo.ico"
 $logoSetup = Join-Path $PSScriptRoot "Climo-logo.png"
 

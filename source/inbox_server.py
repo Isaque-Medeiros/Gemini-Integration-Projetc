@@ -10,17 +10,19 @@ arbitrárias, então este servidor é o caminho alternativo:
   3. Cole o JSON da ordem, informe o token e envie.
 
 Segurança: POST exige ``INBOX_TOKEN``; o corpo é limitado a 256 KB; a ordem
-passa pela mesma validação de schema da fila.
+passa pela mesma validação de schema da fila; não sobrescreve ordem pendente
+com o mesmo id.
 """
 
 from __future__ import annotations
 
 import hmac
 import json
+import os
 import sys
+from html import escape as html_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from autoagent.config import get_config
 from autoagent.logging_setup import setup_logging
@@ -32,30 +34,43 @@ MAX_CORPO = 256 * 1024
 PAGINA_INICIAL = """<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AutoAgent — Enviar ordem</title>
+<title>Climo — Enviar ordem</title>
 <style>
- body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:20px;background:#0f1115;color:#e6e6e6}
- h1{font-size:1.2rem;margin:0 0 12px}
- label{display:block;margin:14px 0 6px;font-size:.85rem;color:#9aa4b2}
- textarea,input{width:100%;box-sizing:border-box;background:#171a21;color:#e6e6e6;
-   border:1px solid #2a2f3a;border-radius:8px;padding:10px;font-size:.9rem}
- textarea{height:320px;font-family:ui-monospace,Consolas,monospace}
- button{margin-top:16px;width:100%;padding:14px;font-size:1rem;border:0;border-radius:8px;
-   background:#2563eb;color:#fff;font-weight:600}
-</style></head><body>
-<h1>AutoAgent — enviar ordem</h1>
-<form method="POST" action="/ordem">
-  <label>Token</label>
-  <input name="token" type="password" autocomplete="current-password">
-  <label>JSON da ordem</label>
-  <textarea name="json" placeholder='{"id":"tarefa_01","tipo":"browser","modelo":"deepseek-api","instrucao":"..."}'></textarea>
-  <button type="submit">Enviar para a fila</button>
-</form>
-</body></html>"""
+ *{box-sizing:border-box}
+ body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:24px;
+   background:#eef4ff;color:#0b1b33;line-height:1.5}
+ main{max-width:640px;margin:0 auto;background:#fff;border:1px solid #e4eaf3;
+   border-radius:20px;padding:24px;box-shadow:0 18px 50px -28px rgba(11,27,51,.35)}
+ .brand{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+ .brand img{width:34px;height:34px}
+ h1{font-size:1.3rem;margin:0}
+ p.sub{margin:0 0 20px;color:#5a6b85;font-size:.88rem}
+ label{display:block;margin:14px 0 6px;font-size:.82rem;font-weight:600;color:#35435c}
+ textarea,input{width:100%;background:#f7faff;color:#0b1b33;border:1px solid #d3dded;
+   border-radius:10px;padding:11px 12px;font-size:.92rem}
+ textarea{height:300px;font-family:ui-monospace,Consolas,monospace;resize:vertical}
+ textarea:focus,input:focus{outline:3px solid rgba(10,92,255,.25);outline-offset:1px;border-color:#0a5cff}
+ button{margin-top:16px;width:100%;padding:13px;font-size:.95rem;border:0;border-radius:999px;
+   background:#0a5cff;color:#fff;font-weight:700;cursor:pointer}
+ button:hover{background:#0047e0}
+ </style></head><body>
+<main>
+  <div class="brand"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='17' fill='%230a5cff'/%3E%3Cpath d='M46.1 26.9A15 15 0 1 0 46.1 37.1' fill='none' stroke='white' stroke-width='6.8' stroke-linecap='round'/%3E%3C/svg%3E" alt=""></div>
+  <h1>Enviar ordem para o Climo</h1>
+  <p class="sub">O arquivo JSON entra na fila local e o agente executa no seu Windows.</p>
+  <form method="POST" action="/ordem">
+    <label for="token">Token do inbox</label>
+    <input id="token" name="token" type="password" autocomplete="off" required>
+    <label for="json">JSON da ordem</label>
+    <textarea id="json" name="json" placeholder='{"id":"tarefa_01","tipo":"browser","modelo":"deepseek-api","instrucao":"..."}' required></textarea>
+    <button type="submit">Enviar para a fila</button>
+  </form>
+</main></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AutoAgent/1.0"
+    server_version = "Climo/1.0"
+    timeout = 30
     config = None  # injetado em main()
 
     # -- utilidades ---------------------------------------------------------
@@ -66,6 +81,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(dados)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        )
         self.end_headers()
         self.wfile.write(dados)
 
@@ -81,19 +105,27 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(token.strip(), esperado)
 
+    def _token_do_cabecalho(self) -> str:
+        valor = (self.headers.get("Authorization") or "").strip()
+        if valor.lower().startswith("bearer "):
+            return valor[7:].strip()
+        return ""
+
     # -- rotas --------------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path in {"/", "/index.html"}:
+        caminho = urlsplit(self.path).path
+        if caminho in {"/", "/index.html"}:
             self._responder(200, PAGINA_INICIAL, "text/html; charset=utf-8")
             return
-        if self.path == "/health":
-            self._json(200, {"status": "ok", "fila": str(self.config.queue_dir)})
+        if caminho == "/health":
+            # Não expõe caminho local/segredo: só confirma que o serviço responde.
+            self._json(200, {"status": "ok", "servico": "climo-inbox"})
             return
         self._json(404, {"erro": "rota não encontrada"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path != "/ordem":
+        if urlsplit(self.path).path != "/ordem":
             self._json(404, {"erro": "rota não encontrada"})
             return
 
@@ -131,6 +163,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"erro": f"JSON inválido: {exc}"})
                 return
 
+        token = token.strip() or self._token_do_cabecalho()
         if not self._token_ok(token):
             self._json(401, {"erro": "token ausente ou inválido"})
             return
@@ -141,23 +174,47 @@ class Handler(BaseHTTPRequestHandler):
             self._json(422, {"erro": "ordem inválida", "problemas": exc.erros})
             return
 
-        self.config.ensure_dirs()
-        destino = self.config.queue_dir / f"{safe_filename(ordem.id)}.json"
-        # Publica atomicamente: o watcher nunca pode ler um JSON pela metade.
-        temporario = destino.with_name(f"~{destino.stem}.tmp")
-        temporario.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporario.replace(destino)
+        try:
+            self.config.ensure_dirs()
+            destino = self.config.queue_dir / f"{safe_filename(ordem.id)}.json"
+            conteudo = json.dumps(payload, ensure_ascii=False, indent=2)
+            # Criação exclusiva: nunca sobrescreve uma ordem pendente com o
+            # mesmo id (o watcher pode estar lendo o arquivo original).
+            try:
+                fd = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                self._json(409, {"erro": "já existe uma ordem pendente com este id", "id": ordem.id})
+                return
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(conteudo)
+            except Exception:
+                destino.unlink(missing_ok=True)
+                raise
+        except OSError as exc:
+            self._json(500, {"erro": "não foi possível enfileirar a ordem", "detalhe": str(exc)})
+            return
 
         if "text/html" in (self.headers.get("Accept") or ""):
             self._responder(
                 200,
-                f"<html><meta charset='utf-8'><body style='font-family:system-ui;padding:24px'>"
-                f"<h2>Ordem enfileirada</h2><p><b>{ordem.id}</b> — tipo <b>{ordem.tipo}</b></p>"
-                f"<p>{destino}</p><p><a href='/'>enviar outra</a></p></body></html>",
+                "<!doctype html><html lang='pt-BR'><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                "<title>Ordem enfileirada</title><body style='font-family:system-ui;background:#eef4ff;color:#0b1b33;padding:24px'>"
+                "<main style='max-width:640px;margin:0 auto;background:#fff;border:1px solid #e4eaf3;border-radius:20px;padding:24px'>"
+                "<h2>Ordem enfileirada</h2>"
+                f"<p><b>{html_escape(ordem.id)}</b> — tipo <b>{html_escape(ordem.tipo)}</b></p>"
+                f"<p>{html_escape(str(destino))}</p><p><a href='/'>enviar outra</a></p>"
+                "</main></body></html>",
                 "text/html; charset=utf-8",
             )
         else:
             self._json(200, {"ok": True, "id": ordem.id, "arquivo": str(destino)})
+
+
+class ServidorInbox(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,15 +230,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     Handler.config = config
-    servidor = ThreadingHTTPServer((config.inbox_host, config.inbox_port), Handler)
+    try:
+        servidor = ServidorInbox((config.inbox_host, config.inbox_port), Handler)
+    except OSError as exc:
+        print(f"[ERRO] Não consegui abrir {config.inbox_host}:{config.inbox_port}: {exc}")
+        return 1
     host, porta = servidor.server_address[0], servidor.server_address[1]
 
     print("=" * 62)
-    print(" AUTOAGENT INBOX — envio de ordens pelo navegador do celular")
+    print(" CLIMO INBOX — envio de ordens pelo navegador do celular")
     print(f" Escutando em http://{host}:{porta}")
     print(f" Fila: {config.queue_dir}")
-    if host in {"127.0.0.1", "localhost"}:
+    if host in {"127.0.0.1", "localhost", "::1"}:
         print(" Dica: para acessar do celular na mesma rede, use INBOX_HOST=0.0.0.0")
+    else:
+        print(" [AVISO] O inbox está exposto na rede e usa HTTP sem TLS.")
+        print("         Use só atrás de um túnel autenticado (Tailscale/Cloudflare)")
+        print("         e com INBOX_TOKEN longo. Nunca exponha direto na internet.")
     print("=" * 62)
 
     try:

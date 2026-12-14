@@ -1,4 +1,4 @@
-"""Gera as imagens de apoio do site Climo (previews + Open Graph)."""
+﻿"""Gera as imagens de apoio do site Climo (previews + Open Graph)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -142,7 +142,7 @@ def build_installer_preview():
     sy = 108
     rounded_paste_with_shadow(canvas, shot, sx, sy, radius=18)
 
-    draw.text((56, 700), "Instalador 3.2.0", font=pjs(24, 700), fill=INK, anchor="la")
+    draw.text((56, 700), "Instalador 3.3.0", font=pjs(24, 700), fill=INK, anchor="la")
     draw.text((56, 726), "Tema claro, fornecedor e CNPJ no rodapé", font=figtree(17, 400), fill=MUTED, anchor="la")
     save_webp(canvas, ASSETS / "preview-installer.webp")
 
@@ -261,7 +261,7 @@ def build_og():
     chip(draw, 54, 496, "Windows 10/11", fill=WHITE, border=BRAND100, color=INK, font=figtree(14, 500), padx=12, pady=7)
     chip(draw, 210, 496, "Python 3.11+", fill=WHITE, border=BRAND100, color=INK, font=figtree(14, 500), padx=12, pady=7)
     chip(draw, 352, 496, "Sem administrador", fill=WHITE, border=BRAND100, color=INK, font=figtree(14, 500), padx=12, pady=7)
-    draw.text((54, 566), "Climo 3.2.0  ·  Isaque de Medeiros Pinto", font=figtree(14, 500), fill=SOFT, anchor="la")
+    draw.text((54, 566), "Climo 3.3.0  ·  Isaque de Medeiros Pinto", font=figtree(14, 500), fill=SOFT, anchor="la")
 
     # mini console
     wx, wy, ww, wh = 690, 100, 458, 480

@@ -206,24 +206,23 @@ _RE_LIXO = re.compile(r"^[\W_]+$")
 
 
 def compactar_texto(texto: str, max_chars: int = 1200) -> str:
-    """Colapsa espaços, remove linhas inúteis/repetidas e corta o excesso.
+    """Colapsa espaços, remove ruído e corta o excesso.
 
-    É o maior ganho de tokens em páginas reais: menus repetidos, rodapés e
-    sequências de símbolos somem sem perder o conteúdo útil.
+    Linhas repetidas são preservadas (tabelas e listas podem ter propósitos
+    repetidos legítimos); só a repetição imediatamente consecutiva é colapsada.
     """
     if not texto:
         return ""
 
     linhas: list[str] = []
-    anteriores: set[str] = set()
+    anterior = ""
     for bruta in texto.splitlines():
         linha = _RE_ESPACOS.sub(" ", bruta).strip()
         if not linha or _RE_LIXO.match(linha):
             continue
-        chave = linha.lower()
-        if chave in anteriores:  # repete menu/rodapé
+        if linha == anterior:
             continue
-        anteriores.add(chave)
+        anterior = linha
         linhas.append(linha)
 
     resultado = _RE_LINHAS_VAZIAS.sub("\n", "\n".join(linhas))
@@ -249,8 +248,10 @@ def compactar_elementos(
     ``indice``/``i``) em vez de renumerar. É obrigatório quando o modelo precisa
     devolver esse número para o código clicar — renumerar quebraria o vínculo
     com o DOM.
+
+    Controles repetidos (dois botões "Excluir", por exemplo) são preservados:
+    removê-los silenciosamente deixaria um índice inacessível ao modelo.
     """
-    vistos: set[tuple[str, str]] = set()
     linhas: list[str] = []
     considerados = 0
 
@@ -269,11 +270,6 @@ def compactar_elementos(
         texto = _RE_ESPACOS.sub(" ", texto)[:110]
         if not texto:
             continue
-
-        chave = (tipo.lower(), texto.lower())
-        if chave in vistos:
-            continue
-        vistos.add(chave)
 
         considerados += 1
         numero = considerados

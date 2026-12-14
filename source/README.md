@@ -7,12 +7,12 @@
 > real no Windows: navegador, código, shell, **controle visual de qualquer app**,
 > mídia, multi-contas e auditoria do sistema.
 
-**Status:** instalado e verificado em `C:\AutoAgent` — **391 testes** automatizados
-(regressão completa), com prova real de: navegador autônomo, PowerShell, escrita
-fora do projeto, captura de tela, gravação de vídeo, OCR, leitura de perfis do
-Chrome, auditoria do Defender e boot pelo `.bat`.
-Modo de operação: **IRRESTRITO** (seção 7).
+**Status:** versão **3.3.0** com suíte de testes em `tests/` (pytest) cobrindo
+fila, inbox, segurança, navegador, executor e helpers de tarefas.
+Modo de operação padrão: **IRRESTRITO** (seção 7); ative
+`SEGURANCA_RESTRITA=true` para confinamento e allowlists.
 Instalável como pacote: `pip install -e .` → comando `autoagent` (seção 13).
+Testes: `cd source` e `python -m pytest`.
 
 ---
 
@@ -49,8 +49,9 @@ Celular / Gemini ──► fila (.json) ──► Watcher ──► Roteador de 
 
 ## 2. Iniciar e parar (um único `.bat`)
 
-Tudo passa por **`C:\AutoAgent\AutoAgent.bat`** — não existe mais nenhum outro
-`.bat` no projeto (`iniciar_agente.bat` e `setup.bat` foram removidos).
+Tudo passa por **`AutoAgent.bat` na pasta do Climo** (o instalador usa
+`%LOCALAPPDATA%\Climo`) — não existe mais nenhum outro `.bat` no projeto
+(`iniciar_agente.bat` e `setup.bat` foram removidos).
 
 O que ele faz, em ordem:
 
@@ -63,11 +64,11 @@ O que ele faz, em ordem:
 
 | Onde | Atalho | Comportamento |
 |---|---|---|
-| Menu Iniciar → Inicializar | `AutoAgent.lnk` → `AutoAgent.bat /silent` | Sobe sozinho no logon, minimizado, sem pausas |
-| **Área de Trabalho** | `AutoAgent.lnk` → `AutoAgent.bat` | Clique manual: inicia se não estiver rodando; se já estiver, avisa e fecha |
+| Menu Iniciar → Inicializar | `Climo.lnk` → `AutoAgent.bat /silent` | Sobe sozinho no logon, minimizado, sem pausas |
+| **Área de Trabalho** | `Climo.lnk` → `AutoAgent.bat` | Clique manual: inicia se não estiver rodando; se já estiver, avisa e fecha |
 
 ```powershell
-cd C:\AutoAgent
+cd "$env:LOCALAPPDATA\Climo"
 .\AutoAgent.bat            # instala (se preciso) e inicia, com mensagens
 .\AutoAgent.bat /silent    # modo boot (usado pelo atalho de inicialização)
 .\venv\Scripts\python.exe cli.py running   # 0 = rodando, 1 = livre
@@ -330,32 +331,51 @@ Detalhes que produziram os ganhos:
 
 ---
 
-## 7. Política de acesso — **modo irrestrito**
+## 7. Política de acesso — padrão irrestrito + modo restrito
 
-| Trava | Situação |
-|---|---|
-| Confinamento de caminhos | **removido** (`C:\`, `AppData`, `Documentos`, `%TEMP%`, qualquer drive) |
-| Filtro de comandos/flags | **removido** (`&`, `|`, `;`, `rm -rf`, `-delete` passam) |
-| Allowlist de contatos/domínios | **removida** |
-| Sandbox do motor de código | `danger-full-access` + `--approval-policy never` |
-| Validação de schema | **mantida** (estrutural, evita quebrar parsing) |
+O padrão continua amplo para preservar o fluxo original de autonomia. O modo
+restrito, a assinatura HMAC e as allowlists são ativados por configuração:
+
+```dotenv
+SEGURANCA_RESTRITA=true
+STRICT_SIGNATURE=true
+QUEUE_SECRET=<segredo longo>
+ALLOWED_RECIPIENTS=5511999999999,Meu Numero
+ALLOWED_DOMAINS=github.com,web.whatsapp.com
+```
+
+| Trava | Padrão irrestrito | Com `SEGURANCA_RESTRITA=true` |
+|---|---|---|
+| Caminhos | qualquer caminho | confinamento nos pontos que usam a política |
+| `system_shell` / GUI livre | permitido | **recusado** |
+| Motor de código/DSH | `danger-full-access` | forçado para `workspace-write` e sem prompt de autonomia total |
+| Allowlist de contatos/domínios | não aplicada | aplicada; lista vazia nega tudo |
+| Assinatura HMAC | só com `STRICT_SIGNATURE=true` | recomendada junto com `QUEUE_SECRET` |
+| Validação de schema | mantida | mantida |
 
 O que permanece, e por quê:
 
-- **`INBOX_TOKEN`** — o inbox escuta em `0.0.0.0:8787`; o token é a senha da máquina.
+- **`INBOX_TOKEN`** — o inbox escuta em `127.0.0.1:8787` por padrão; com
+  `INBOX_HOST=0.0.0.0` e token forte ele pode ser exposto via túnel autenticado.
 - **`GUI_FAILSAFE=true`** — mouse no canto superior esquerdo aborta a automação
   (freio de emergência, não limita capacidade).
-- **`ENCERRAR_CHROME`** — evita o lock de perfil ao usar o Chrome real.
-- **Escrita atômica** de relatórios e do ledger — integridade, não segurança.
+- **`ENCERRAR_CHROME`** — evita o lock de perfil; o encerramento agora atinge só
+  os processos do perfil escolhido.
+- **Escrita atômica** de relatórios, ledger, heartbeat e ordem; segredos de ordens
+  são removidos dos arquivos arquivados.
+- **Senhas do Google** — por padrão ficam só no Cofre do Windows
+  (`python cli.py credencial`); senha em JSON exige `ALLOW_ORDER_PASSWORDS=true`.
 
-Reativar as travas: `SEGURANCA_RESTRITA=true` no `.env`.
+> Em uma fila sincronizada (Google Drive) ou compartilhada, ative o modo restrito
+> e a assinatura HMAC. Trate a pasta da fila como uma credencial: quem grava um
+> `.json` nela pode pedir execução local.
 
 ---
 
 ## 8. Estrutura
 
 ```
-C:\AutoAgent\
+%LOCALAPPDATA%\Climo\
 ├── AutoAgent.bat          # ÚNICO ponto de entrada (instala + inicia tudo)
 ├── autoagent\
 │   ├── config.py  llm.py  schemas.py  security.py  reporter.py  queue.py  executor.py
@@ -397,7 +417,7 @@ Problemas comuns:
 
 | Sintoma | Causa | Solução |
 |---|---|---|
-| Nada acontece ao dar dois cliques | Atalho quebrado | Rode `C:\AutoAgent\AutoAgent.bat` direto |
+| Nada acontece ao dar dois cliques | Atalho quebrado | Rode `%LOCALAPPDATA%\Climo\AutoAgent.bat` direto |
 | "não confirmou a inicialização" | Fila/Drive ausente ou dependência faltando | Veja `logs\boot.log` e `logs\autoagent.log` |
 | `system_shell` falha com caminho | escape no JSON | `C:\\pasta` ou `C:/pasta` |
 | `gui_actions`/`desktop_jarvis` não movem o mouse | sessão 0, tela bloqueada | rode na sessão logada e destrave a tela |
@@ -470,7 +490,7 @@ O código já está no formato de pacote Python, sem depender de arquivos soltos
 raiz:
 
 ```powershell
-cd C:\AutoAgent
+cd "$env:LOCALAPPDATA\Climo"
 .\venv\Scripts\python.exe -m pip install -e .        # modo desenvolvedor
 autoagent doctor                                    # console script
 python -m autoagent bench                           # equivalente
