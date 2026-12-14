@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoAgent 3.1.0 — instale e controle seu PC por conversa</title>
+<meta name="description" content="Orquestrador autonomo para Windows: descreva a intencao e o notebook executa. Download do instalador, recursos e guia.">
+<style>
+  :root{--fundo:#080b11;--painel:#101724;--painel2:#0d1420;--borda:#1e2a3d;--texto:#e8edf6;
+        --fraco:#93a2ba;--acento:#3b82f6;--acento2:#22d3ee;--ok:#22c55e;--aviso:#f59e0b;}
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--fundo);color:var(--texto);
+       font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.65}
+  a{color:var(--acento2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1000px;margin:0 auto;padding:0 20px}
+  header{position:sticky;top:0;z-index:10;background:rgba(8,11,17,.88);
+         backdrop-filter:blur(10px);border-bottom:1px solid var(--borda)}
+  .nav{display:flex;align-items:center;gap:14px;height:58px}
+  .logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+        font-weight:800;color:#06121f;background:linear-gradient(135deg,var(--acento),var(--acento2))}
+  .nav strong{font-size:1rem;letter-spacing:-.01em}
+  .nav .badge{font-size:.72rem;color:var(--ok);border:1px solid rgba(34,197,94,.35);
+              background:rgba(34,197,94,.1);padding:1px 8px;border-radius:999px}
+  .nav .links{margin-left:auto;display:flex;gap:18px;font-size:.86rem;color:var(--fraco)}
+  .nav .links a{color:var(--fraco)}
+  .hero{padding:64px 0 40px;text-align:center}
+  .hero h1{font-size:2.35rem;line-height:1.15;margin:0 0 14px;letter-spacing:-.02em}
+  .hero h1 span{background:linear-gradient(90deg,var(--acento),var(--acento2));
+                -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{color:var(--fraco);max-width:640px;margin:0 auto 26px;font-size:1.02rem}
+  .botoes{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-flex;align-items:center;gap:10px;padding:14px 24px;border-radius:12px;
+       font-weight:700;font-size:1rem;border:1px solid transparent}
+  .btn-primario{background:var(--acento);color:#fff}
+  .btn-primario:hover{filter:brightness(1.1);text-decoration:none}
+  .btn-secundario{border-color:var(--borda);color:var(--texto);background:var(--painel)}
+  .btn-secundario:hover{border-color:var(--acento);text-decoration:none}
+  .meta{margin-top:14px;font-size:.82rem;color:var(--fraco)}
+  .meta code{color:var(--texto)}
+  section{padding:44px 0;border-top:1px solid var(--borda)}
+  h2{font-size:1.35rem;margin:0 0 8px;letter-spacing:-.01em}
+  .sub{color:var(--fraco);margin:0 0 24px;font-size:.95rem}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+  .card{background:var(--painel);border:1px solid var(--borda);border-radius:14px;padding:18px}
+  .card h3{margin:0 0 6px;font-size:.98rem}
+  .card p{margin:0;color:var(--fraco);font-size:.88rem}
+  .passos{counter-reset:passo;display:grid;gap:14px}
+  .passo{position:relative;background:var(--painel);border:1px solid var(--borda);
+         border-radius:14px;padding:18px 18px 18px 62px}
+  .passo::before{counter-increment:passo;content:counter(passo);position:absolute;left:16px;top:16px;
+                 width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+                 background:rgba(59,130,246,.15);color:var(--acento);font-weight:800;font-size:.9rem}
+  .passo strong{display:block;margin-bottom:2px}
+  .passo p{margin:0;color:var(--fraco);font-size:.9rem}
+  pre{background:#0b1220;border:1px solid var(--borda);border-radius:10px;padding:12px 14px;
+      overflow-x:auto;font-size:.83rem;color:#cfe3ff;margin:10px 0}
+  code{font-family:ui-monospace,Consolas,monospace}
+  table{width:100%;border-collapse:collapse;font-size:.88rem}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--borda)}
+  th{color:var(--fraco);font-weight:600}
+  .nota{border-left:3px solid var(--aviso);background:rgba(245,158,11,.07);padding:12px 14px;
+        border-radius:0 10px 10px 0;font-size:.88rem;color:var(--fraco)}
+  .nota strong{color:var(--texto)}
+  details{background:var(--painel2);border:1px solid var(--borda);border-radius:12px;
+          padding:14px 16px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:600;font-size:.94rem}
+  details p{color:var(--fraco);font-size:.9rem;margin:10px 0 0}
+  footer{padding:34px 0;border-top:1px solid var(--borda);color:#6b7688;font-size:.8rem}
+  .hash{word-break:break-all;font-size:.76rem;color:var(--fraco)}
+  @media(max-width:560px){
+    .hero h1{font-size:1.7rem}
+    .btn{width:100%;justify-content:center}
+    pre{white-space:pre-wrap;word-break:break-word}
+    .nav .links{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <div class="logo">A</div>
+    <strong>AutoAgent</strong>
+    <span class="badge">v3.1.0</span>
+    <nav class="links">
+      <a href="#baixar">Baixar</a>
+      <a href="#instalar">Instalar</a>
+      <a href="#recursos">Recursos</a>
+      <a href="#faq">Dúvidas</a>
+      <a href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="hero" id="baixar">
+    <h1>Seu PC executa o que você <span>descreve</span>.</h1>
+    <p>
+      AutoAgent é um orquestrador autônomo para Windows: você manda a intenção —
+      do notebook ou do celular — e ele abre programas, navega, digita, organiza
+      arquivos, captura a tela e audita o sistema. Sem cliques manuais.
+    </p>
+    <div class="botoes">
+      <a class="btn btn-primario" href="downloads/AutoAgent-Setup-3.1.0.exe" download>⬇ Instalar AutoAgent 3.1.0</a>
+      <a class="btn btn-secundario" href="downloads/AutoAgent-3.1.0.zip" download>Baixar pacote .zip</a>
+    </div>
+    <div class="meta">
+      Instalador 194 KB &middot; Windows 10/11 &middot; publicado em 14/12/2026 &middot;
+      <a href="#verificar">verificar assinatura</a>
+    </div>
+  </div>
+
+  <section id="instalar">
+    <h2>Instalação em 3 cliques</h2>
+    <p class="sub">O instalador abre uma tela única: escolha a pasta, marque as opções e pronto.</p>
+    <div class="passos">
+      <div class="passo">
+        <strong>Baixe e execute o instalador</strong>
+        <p><code>AutoAgent-Setup-3.1.0.exe</code>. Se o Windows SmartScreen avisar,
+           clique em <em>Mais informações → Executar assim mesmo</em> (o executável não
+           tem assinatura digital paga).</p>
+      </div>
+      <div class="passo">
+        <strong>Preencha a tela</strong>
+        <p>Pasta de instalação, atalhos, iniciar com o Windows e a chave da API DeepSeek
+           (pode deixar em branco e configurar depois).</p>
+      </div>
+      <div class="passo">
+        <strong>Clique em INSTALAR</strong>
+        <p>Ele copia tudo, cria os atalhos, registra a desinstalação e — se você marcar —
+           verifica os modelos locais do Ollama. Ao final, o AutoAgent já inicia.</p>
+      </div>
+    </div>
+    <p class="sub" style="margin-top:22px">Prefere o pacote portátil?</p>
+    <pre><code># extraia o .zip e rode:
+powershell -ExecutionPolicy Bypass -File .\installer\Instalar.ps1</code></pre>
+  </section>
+
+  <section id="recursos">
+    <h2>O que ele faz</h2>
+    <p class="sub">11 tipos de tarefa, 28 ações — todas disponíveis por uma ordem JSON.</p>
+    <div class="grid">
+      <div class="card"><h3>Navegador autônomo</h3><p>Pesquisa, preenche, extrai dados e envia mensagens pelo DOM, sem coordenadas de tela.</p></div>
+      <div class="card"><h3>Controle visual do Windows</h3><p>UIA + OCR: clica, digita, arrasta, maximiza e opera qualquer programa nativo.</p></div>
+      <div class="card"><h3>PowerShell livre</h3><p>Comandos e ações de GUI para qualquer automação de sistema.</p></div>
+      <div class="card"><h3>Captura de tela e vídeo</h3><p>Print ou gravação .mp4, com entrega opcional no WhatsApp.</p></div>
+      <div class="card"><h3>Multi-contas Google</h3><p>Perfis do Chrome, credenciais no cofre do Windows e ponte de 2FA.</p></div>
+      <div class="card"><h3>Guardião do sistema</h3><p>Apps, processos travados, conexões, Defender e auditoria.</p></div>
+      <div class="card"><h3>Código e documentos</h3><p>Gera scripts, roda projetos e monta .docx.</p></div>
+      <div class="card"><h3>Fila no Google Drive</h3><p>Ordens viram arquivos .json; o resultado volta como relatório .md.</p></div>
+      <div class="card"><h3>Economia de tokens</h3><p>Passos determinísticos sem IA, cache de prompt e medição real de custo.</p></div>
+    </div>
+  </section>
+
+  <section id="requisitos">
+    <h2>Requisitos</h2>
+    <table>
+      <tr><th>Item</th><th>Detalhe</th></tr>
+      <tr><td>Sistema</td><td>Windows 10 ou 11 (64 bits)</td></tr>
+      <tr><td>Python</td><td>3.11+ com <em>"Add Python to PATH"</em> — o instalador avisa se faltar</td></tr>
+      <tr><td>Chave de API</td><td>DeepSeek (nuvem). Sem ela, só os modelos locais funcionam</td></tr>
+      <tr><td>Opcional</td><td>Ollama (modelos locais), Google Drive para Desktop (fila compartilhada)</td></tr>
+      <tr><td>Espaço</td><td>~200 MB + dependências Python; modelos locais ocupam GB à parte</td></tr>
+    </table>
+  </section>
+
+  <section id="verificar">
+    <h2>Verifique o download</h2>
+    <p class="sub">SHA-256 dos arquivos publicados:</p>
+    <p class="hash"><strong>Instalador:</strong> 9d132a31ddcfb7560768811a8e327c71c7e19d897f3b3594c076a805af9a7697</p>
+    <p class="hash"><strong>Pacote .zip:</strong> f6330ac6b1b273d00d37104afdb0533132ad218b50db20ac0f54c7d4dcac0040</p>
+    <pre><code>Get-FileHash .\AutoAgent-Setup-3.1.0.exe -Algorithm SHA256</code></pre>
+  </section>
+
+  <section id="faq">
+    <h2>Dúvidas frequentes</h2>
+    <details><summary>O Windows diz que o app não é reconhecido. É seguro?</summary>
+      <p>Sim — o executável apenas extrai o pacote, roda o instalador em PowerShell e
+         se apaga. Ele não tem assinatura digital (certificado pago), por isso o
+         SmartScreen pede confirmação. Você pode conferir o SHA-256 acima e o código
+         no GitHub.</p></details>
+    <details><summary>Preciso de Python instalado?</summary>
+      <p>Sim, para o núcleo rodar. O instalador detecta a ausência e avisa. O ambiente
+         virtual e as dependências são criados no primeiro uso do atalho.</p></details>
+    <details><summary>Funciona sem internet?</summary>
+      <p>Parcialmente: com Ollama e modelos locais baixados, as tarefas de sistema,
+         arquivos e captura funcionam offline. Navegação e modelos da nuvem precisam
+         de rede.</p></details>
+    <details><summary>Como desinstalo?</summary>
+      <p>"Aplicativos e recursos" do Windows, ou
+         <code>installer\Desinstalar.ps1</code>. Por padrão ele preserva seus dados
+         (.env, fila, logs); use <code>-RemoverDados</code> para apagar tudo.</p></details>
+    <details><summary>Onde ficam meus dados?</summary>
+      <p>Na pasta escolhida (padrão <code>%LOCALAPPDATA%\AutoAgent</code>). Nada é
+         enviado para servidores nossos: só a sua chave de API conversa com o modelo.</p></details>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      AutoAgent 3.1.0 &middot; gerado em 14/12/2026 00:59 &middot; 60 arquivos no pacote<br>
+      <a href="https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc" target="_blank" rel="noopener">GitHub</a> &middot;
+      <a href="downloads/AutoAgent-Setup-3.1.0.exe" download>instalador</a> &middot;
+      <a href="downloads/AutoAgent-3.1.0.zip" download>pacote</a>
+    </div>
+  </footer>
+
+</main>
+</body>
+</html>
