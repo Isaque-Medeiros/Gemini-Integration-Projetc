@@ -19,7 +19,7 @@ const skipDirs = new Set([
   '.pytest_cache', '.ruff_cache', '.git', 'venv', '.venv', 'node_modules', 'pip-cache',
   'queue', 'state', 'projects', 'ChromeProfile',
 ]);
-const include = ['index.html', 'README.md', 'robots.txt', 'sitemap.xml', '.gitignore', '.nojekyll', '.well-known', 'assets', 'downloads', 'docs', 'source', 'tools'];
+const include = ['index.html', 'README.md', 'robots.txt', 'sitemap.xml', '.gitignore', '.nojekyll', '.well-known', 'assets', 'downloads', 'docs', 'mobile', 'source', 'tools'];
 
 function isSensitive(relative) {
   const nome = path.posix.basename(relative).toLowerCase();

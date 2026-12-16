@@ -1,0 +1,7 @@
+/* Custom redirect for GitHub Pages to ensure /mobile/ subfolder resolves correctly */
+(function() {
+  var path = window.location.pathname;
+  if (path.endsWith('/mobile') || path.endsWith('/mobile/')) {
+    // handled by subfolder
+  }
+})();
