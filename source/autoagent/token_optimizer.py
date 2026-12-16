@@ -137,8 +137,42 @@ def _ler_uso(uso: Any) -> tuple[int | None, int | None, int]:
         return None, None, 0
 
 
+TOKENS_POR_IMAGEM_ESTIMATIVA = 258
+
+
+def _extrair_texto_e_imagens(mensagens: list[dict[str, Any]] | str) -> tuple[str, int]:
+    """Extrai texto visível e contagem de imagens sem serializar base64 bruto."""
+    if isinstance(mensagens, str):
+        return mensagens, 0
+
+    textos: list[str] = []
+    qtd_imagens = 0
+    for m in mensagens:
+        content = m.get("content", "")
+        if isinstance(content, str):
+            textos.append(content)
+        elif isinstance(content, (list, tuple)):
+            for parte in content:
+                if isinstance(parte, str):
+                    textos.append(parte)
+                elif isinstance(parte, dict):
+                    tipo = str(parte.get("type") or "").lower()
+                    if tipo in {"image", "image_url"}:
+                        qtd_imagens += 1
+                    elif "text" in parte:
+                        textos.append(str(parte.get("text") or ""))
+                elif hasattr(parte, "type"):
+                    if getattr(parte, "type", "") == "image":
+                        qtd_imagens += 1
+                    else:
+                        textos.append(str(getattr(parte, "text", "") or ""))
+        elif content is not None:
+            textos.append(str(content))
+    return "\n".join(textos), qtd_imagens
+
+
 def registrar_chamada(
-    mensagens: list[dict[str, str]] | str,
+    mensagens: list[dict[str, Any]] | str,
     resposta: str,
     modelo: str,
     local: bool = False,
@@ -148,12 +182,11 @@ def registrar_chamada(
 
     ``uso`` é o objeto ``usage`` da API. Quando existe, os números são EXATOS
     (inclusive ``prompt_cache_hit_tokens``, que o cache de prefixo da DeepSeek
-    devolve); sem ele, cai na estimativa por caracteres.
+    devolve); sem ele, cai na estimativa por caracteres (+ estimativa fixa por
+    imagem em prompts multimodais).
     """
-    if isinstance(mensagens, str):
-        prompt = mensagens
-    else:
-        prompt = "\n".join(str(m.get("content", "")) for m in mensagens)
+    prompt, qtd_imagens = _extrair_texto_e_imagens(mensagens)
+    tokens_prompt_estimados = estimar_tokens(prompt) + qtd_imagens * TOKENS_POR_IMAGEM_ESTIMATIVA
 
     tel = obter_telemetria()
     tel.chamadas += 1
@@ -161,7 +194,7 @@ def registrar_chamada(
 
     prompt_real, resposta_real, cache = _ler_uso(uso)
     if prompt_real is None:
-        tel.tokens_prompt += estimar_tokens(prompt)
+        tel.tokens_prompt += tokens_prompt_estimados
         tel.tokens_resposta += estimar_tokens(resposta)
     else:
         tel.usos_reais += 1
@@ -172,7 +205,7 @@ def registrar_chamada(
     if local:
         tel.chamadas_locais += 1
         # Se fosse na nuvem, o mesmo prompt custaria o mesmo tanto:
-        tel.tokens_economizados += estimar_tokens(prompt) + estimar_tokens(resposta)
+        tel.tokens_economizados += tokens_prompt_estimados + estimar_tokens(resposta)
         if "roteado para modelo local" not in tel.motivos:
             tel.motivos.append("roteado para modelo local")
 
@@ -332,6 +365,23 @@ _PALAVRAS_PESADAS = re.compile(
     re.IGNORECASE,
 )
 
+_PALAVRAS_COMPLEXAS_GUI = re.compile(
+    r"\b(desenh\w*|pincel|canvas|anex\w*|envie\s+(?:uma\s+)?(?:imagem|foto|arquivo)|"
+    r"mand[ea]\s+.{0,25}(?:imagem|foto|arquivo)|google\s+chat|conversa|arrast\w*|drag|"
+    r"multi\w*|passo|etapa|depois|em\s+seguida|configure|crie|compare|login|autentic\w*|"
+    r"bloque\w*|desbloque\w*)\b",
+    re.IGNORECASE,
+)
+
+_VERBOS_ACAO_MULTI = re.compile(
+    r"\b(abr[aei]\w*|acess\w*|naveg\w*|cliqu\w*|preench\w*|digit\w*|escrev\w*|"
+    r"desenh\w*|envi\w*|mand\w*|anex\w*|pesquis\w*|busqu\w*|selecion\w*|arrast\w*|"
+    r"feche|fechar|toque|tocar|reproduz\w*)\b",
+    re.IGNORECASE,
+)
+
+_CONECTORES_MULTI = re.compile(r"\b(?:e|depois|ent[ãa]o|em\s+seguida)\b|[;,]", re.IGNORECASE)
+
 
 @dataclass(slots=True)
 class Plano:
@@ -360,13 +410,17 @@ class Plano:
 
 
 def _tarefa_leve(instrucao: str) -> bool:
-    """Heurística: interpretação leve vs. raciocínio pesado."""
+    """Heurística: interpretação leve vs. raciocínio pesado ou GUI multi-etapa."""
     texto = (instrucao or "").strip()
     if not texto:
         return False
     if len(texto) > 320:
         return False
-    return not _PALAVRAS_PESADAS.search(texto)
+    if _PALAVRAS_PESADAS.search(texto) or _PALAVRAS_COMPLEXAS_GUI.search(texto):
+        return False
+    if _CONECTORES_MULTI.search(texto) and len(_VERBOS_ACAO_MULTI.findall(texto)) >= 2:
+        return False
+    return True
 
 
 def url_direta(instrucao: str) -> str:

@@ -56,9 +56,16 @@ def _abrir_mss():
         return fabrica(display=None)
 
 
-def _tela_principal() -> dict[str, int]:
+def _tela_principal(monitor_index: int = 1) -> dict[str, int]:
+    """Retorna o retângulo do monitor pedido (0 = desktop virtual inteiro, 1 = primário)."""
     with _abrir_mss() as sct:
-        return dict(sct.monitors[1])
+        monitores = sct.monitors
+        if not monitores:
+            raise MediaError("Nenhum monitor detectado pelo mss.")
+        idx = int(monitor_index)
+        if idx < 0 or idx >= len(monitores):
+            idx = 1 if len(monitores) > 1 else 0
+        return dict(monitores[idx])
 
 
 def regiao_da_janela(titulo: str) -> dict[str, int] | None:
@@ -112,17 +119,18 @@ def capturar_print(
     janela: str = "",
     destino: str | Path | None = None,
     regiao: dict[str, int] | None = None,
+    monitor_index: int = 1,
 ) -> Path:
     """Captura a tela (ou uma janela) e salva PNG otimizado em ``REPORTS_DIR``.
 
-    Ordem de precedência: ``regiao`` explícita → ``janela`` por título → tela toda.
+    Ordem de precedência: ``regiao`` explícita → ``janela`` por título → monitor alvo.
     """
     try:
         from PIL import Image
     except ImportError as exc:  # pragma: no cover
         raise MediaError("Pillow não instalado.") from exc
 
-    area = regiao or (regiao_da_janela(janela) if janela else None) or _tela_principal()
+    area = regiao or (regiao_da_janela(janela) if janela else None) or _tela_principal(monitor_index)
 
     with _abrir_mss() as sct:
         bruto = sct.grab(area)
@@ -148,9 +156,9 @@ def capturar_print(
 def _abrir_writer(caminho: Path, fps: int, largura: int, altura: int):
     import cv2
 
-    # H.264/mp4v exige dimensões pares.
-    largura -= largura % 2
-    altura -= altura % 2
+    # H.264/mp4v exige dimensões pares e positivas (>= 2).
+    largura = max(2, int(largura) - (int(largura) % 2))
+    altura = max(2, int(altura) - (int(altura) % 2))
     writer = cv2.VideoWriter(
         str(caminho), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (largura, altura)
     )
@@ -171,6 +179,7 @@ class GravadorVideo:
         janela: str = "",
         duracao_max_s: int = DURACAO_MAX_S,
         destino: str | Path | None = None,
+        monitor_index: int = 1,
     ) -> None:
         self.config = config
         self.ordem_id = ordem_id
@@ -178,6 +187,7 @@ class GravadorVideo:
         self.janela = janela
         self.duracao_max_s = max(1, min(int(duracao_max_s or DURACAO_MAX_S), DURACAO_MAX_S))
         self.destino = Path(destino) if destino else None
+        self.monitor_index = int(monitor_index)
 
         self._parar = threading.Event()
         self._thread: threading.Thread | None = None
@@ -203,7 +213,7 @@ class GravadorVideo:
     def _loop(self) -> None:
         import numpy as np
 
-        area = (regiao_da_janela(self.janela) if self.janela else None) or _tela_principal()
+        area = (regiao_da_janela(self.janela) if self.janela else None) or _tela_principal(self.monitor_index)
         intervalo = 1.0 / self.fps
         inicio = time.time()
 
@@ -268,11 +278,18 @@ def gravar_video(
     fps: int = FPS_PADRAO,
     janela: str = "",
     destino: str | Path | None = None,
+    monitor_index: int = 1,
 ) -> Path:
     """Grava a tela por ``duracao_s`` segundos e devolve o caminho do MP4."""
     duracao = max(1.0, min(float(duracao_s or 10), DURACAO_MAX_S))
     gravador = GravadorVideo(
-        config, ordem_id, fps=fps, janela=janela, duracao_max_s=int(duracao) + 1, destino=destino
+        config,
+        ordem_id,
+        fps=fps,
+        janela=janela,
+        duracao_max_s=int(duracao) + 1,
+        destino=destino,
+        monitor_index=monitor_index,
     )
     gravador.iniciar()
     time.sleep(duracao)

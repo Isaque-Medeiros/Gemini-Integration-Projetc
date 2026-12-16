@@ -24,6 +24,7 @@ pyperclip>=1.8.2
 
 # --- LLM na nuvem ---
 openai>=1.30.0
+google-genai>=1.0.0
 
 # --- Navegador ---
 playwright>=1.44.0

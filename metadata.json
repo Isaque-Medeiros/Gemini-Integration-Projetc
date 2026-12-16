@@ -1,0 +1,5 @@
+{
+  "name": "Climo",
+  "description": "Climo é um Auto Agent para Windows: navega, opera aplicativos, organiza arquivos e entrega relatórios a partir de ordens em linguagem natural.",
+  "requestFramePermissions": []
+}

@@ -23,8 +23,9 @@ __all__ = ["get_llm", "get_langchain_llm", "modelos_disponiveis"]
 def get_llm(modelo_escolhido: str = "deepseek-api") -> LLMClient:
     """Devolve o cliente unificado para a chave de modelo pedida.
 
-    Chaves aceitas: ``deepseek-api``, ``deepseek-reasoner``, ``deepseek-local``,
-    ``gemma4-local``.
+    Chaves aceitas: ``auto``, ``deepseek-api``, ``deepseek-reasoner``,
+    ``deepseek-local``, ``gemma4-local``, ``gemini-flash``, ``gemini-pro``,
+    ``vision-local``, ``vision-cloud``.
     """
     cliente = get_client(get_config())
     cliente.route(modelo_escolhido)  # valida a chave, levanta LLMError se inválida
@@ -56,8 +57,13 @@ def modelos_disponiveis() -> dict[str, str]:
     """Mapa chave -> modelo concreto, para documentação/telas de ajuda."""
     config = get_config()
     return {
+        "auto": "Seleção automática por capacidade (planner/vision/coder/fast_text)",
         "deepseek-api": f"{config.model_deepseek_api} (nuvem, rápido e preciso)",
         "deepseek-reasoner": f"{config.model_deepseek_reasoner} (nuvem, raciocínio profundo)",
         "deepseek-local": f"{config.model_deepseek_local} (Ollama, offline)",
         "gemma4-local": f"{config.model_gemma_local} (Ollama, leve)",
+        "gemini-flash": f"{config.model_gemini_fast} (Gemini, multimodal rápido)",
+        "gemini-pro": f"{config.model_gemini_reasoning} (Gemini, multimodal e raciocínio)",
+        "vision-local": f"{config.model_vision_local} (Ollama VLM local)",
+        "vision-cloud": f"{config.model_vision_cloud} (OpenAI/OpenRouter VLM na nuvem)",
     }

@@ -214,14 +214,29 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
     else:
         linha(WARN, "gh ausente — publicação no GitHub indisponível (winget install --id GitHub.cli)")
 
-    # LLMs
+    # LLMs & Visão Multimodal (SoM)
     from autoagent.llm import get_client
 
     llm = get_client(config, refresh=True)
-    if llm.cloud_configured():
+    if llm.deepseek_configured():
         linha(OK, f"API DeepSeek configurada ({config.deepseek_base_url})")
+    elif llm.cloud_configured():
+        linha(WARN, "DEEPSEEK_API_KEY ausente (usando outro provedor na nuvem)")
     else:
-        linha(FAIL, "DEEPSEEK_API_KEY ausente — modelos da nuvem indisponíveis")
+        linha(FAIL, "Nenhuma API de nuvem configurada (DEEPSEEK_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY)")
+
+    if llm.gemini_configured():
+        try:
+            import google.genai  # noqa: F401
+
+            linha(OK, f"Gemini configurado ({config.model_gemini_fast} / {config.model_gemini_reasoning}, SDK google-genai)")
+        except ImportError:
+            linha(WARN, f"Gemini configurado ({config.model_gemini_fast}), SDK google-genai ausente (usando fallback HTTP)")
+    else:
+        linha(WARN, "GEMINI_API_KEY não configurada (visão multimodal Gemini inativa)")
+
+    if llm.openai_configured():
+        linha(OK, f"OpenAI/OpenRouter Vision configurada ({config.model_vision_cloud})")
 
     if llm.ollama_available(ttl_s=0):
         linha(OK, f"Ollama online em {config.ollama_base_url}")
@@ -235,13 +250,26 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
                 dados = json.loads(resp.read().decode("utf-8"))
             nomes = [m.get("name", "?") for m in dados.get("models", [])]
             linha(OK if nomes else WARN, f"Modelos locais: {', '.join(nomes) if nomes else '(nenhum baixado)'}")
-            for esperado in (config.model_deepseek_local, config.model_gemma_local):
+            for esperado in (config.model_deepseek_local, config.model_gemma_local, config.model_vision_local):
                 if not any(n.startswith(esperado.split(":")[0]) for n in nomes):
                     linha(WARN, f"Modelo '{esperado}' não encontrado no Ollama (ollama pull {esperado})")
         except Exception as exc:  # noqa: BLE001
             linha(WARN, f"Ollama respondeu, mas não listei os modelos: {exc}")
     else:
         linha(WARN, "Ollama offline — modelos locais indisponíveis (o sistema degrada para a nuvem)")
+
+    # Suporte Set-of-Marks (SoM)
+    try:
+        import PIL  # noqa: F401
+        import cv2  # noqa: F401
+
+        linha(
+            OK if config.vision_enabled and config.som_overlay_enabled else WARN,
+            f"Visão SoM: Pillow + OpenCV prontos (VISION_ENABLED={config.vision_enabled}, SOM_OVERLAY_ENABLED={config.som_overlay_enabled})",
+        )
+    except Exception:  # noqa: BLE001
+        linha(WARN, "Visão SoM limitada — Pillow/OpenCV ausentes (pip install Pillow opencv-python-headless)")
+
     linha(
         OK if config.llm_fallback_local else WARN,
         "Fallback nuvem→local: "

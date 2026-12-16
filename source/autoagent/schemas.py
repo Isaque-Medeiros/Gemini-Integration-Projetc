@@ -57,10 +57,15 @@ ACOES_GUARDIAN: tuple[str, ...] = (
 TIPOS_SCAN: tuple[str, ...] = ("rapida", "completa", "arquivo")
 
 MODELOS: tuple[str, ...] = (
+    "auto",
     "deepseek-api",
     "deepseek-reasoner",
     "deepseek-local",
     "gemma4-local",
+    "gemini-flash",
+    "gemini-pro",
+    "vision-local",
+    "vision-cloud",
 )
 
 MODELO_PADRAO = "deepseek-api"

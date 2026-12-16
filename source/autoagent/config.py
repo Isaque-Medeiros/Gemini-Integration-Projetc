@@ -120,17 +120,28 @@ class Config:
     # --- LLMs ---
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
+    gemini_api_key: str = ""
+    model_gemini_fast: str = "gemini-2.5-flash"
+    model_gemini_reasoning: str = "gemini-2.5-pro"
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    model_vision_cloud: str = "gpt-4o-mini"
     ollama_base_url: str = "http://localhost:11434/v1"
     model_deepseek_api: str = "deepseek-chat"
     model_deepseek_reasoner: str = "deepseek-reasoner"
     model_deepseek_local: str = "deepseek-r1:8b"
     model_gemma_local: str = "gemma4:e4b-it-qat"
+    model_vision_local: str = "qwen2.5vl:7b"
     default_model: str = "deepseek-api"
     llm_timeout_s: int = 180
     llm_max_retries: int = 3
     prefer_local_when_offline: bool = True
     # Nuvem falhou de vez? Tenta o Ollama antes de derrubar a tarefa.
     llm_fallback_local: bool = True
+
+    # --- Visão / Set-of-Marks (SoM) ---
+    vision_enabled: bool = True
+    som_overlay_enabled: bool = True
 
     # --- Execução ---
     max_browser_steps: int = 20
@@ -219,16 +230,25 @@ class Config:
             projects_dir=_resolve(_env("PROJECTS_DIR", "projects"), base),
             deepseek_api_key=_env("DEEPSEEK_API_KEY"),
             deepseek_base_url=_env("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+            gemini_api_key=_env("GEMINI_API_KEY"),
+            model_gemini_fast=_env("MODEL_GEMINI_FAST", "gemini-2.5-flash"),
+            model_gemini_reasoning=_env("MODEL_GEMINI_REASONING", "gemini-2.5-pro"),
+            openai_api_key=_env("OPENAI_API_KEY"),
+            openai_base_url=_env("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            model_vision_cloud=_env("MODEL_VISION_CLOUD", "gpt-4o-mini"),
             ollama_base_url=_env("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
             model_deepseek_api=_env("MODEL_DEEPSEEK_API", "deepseek-chat"),
             model_deepseek_reasoner=_env("MODEL_DEEPSEEK_REASONER", "deepseek-reasoner"),
             model_deepseek_local=_env("MODEL_DEEPSEEK_LOCAL", "deepseek-r1:8b"),
             model_gemma_local=_env("MODEL_GEMMA_LOCAL", "gemma4:e4b-it-qat"),
+            model_vision_local=_env("MODEL_VISION_LOCAL", "qwen2.5vl:7b"),
             default_model=_env("DEFAULT_MODEL", "deepseek-api"),
             llm_timeout_s=max(1, _env_int("LLM_TIMEOUT_S", 180)),
             llm_max_retries=max(0, _env_int("LLM_MAX_RETRIES", 3)),
             prefer_local_when_offline=_env_bool("PREFER_LOCAL_WHEN_OFFLINE", True),
             llm_fallback_local=_env_bool("LLM_FALLBACK_LOCAL", True),
+            vision_enabled=_env_bool("VISION_ENABLED", True),
+            som_overlay_enabled=_env_bool("SOM_OVERLAY_ENABLED", True),
             max_browser_steps=max(1, _env_int("MAX_BROWSER_STEPS", 20)),
             browser_headless=_env_bool("BROWSER_HEADLESS", False),
             task_timeout_s=max(1, _env_int("TASK_TIMEOUT_S", 900)),
@@ -295,7 +315,12 @@ class Config:
     def warnings(self) -> list[str]:
         """Problemas de configuração que não impedem o boot, mas devem ser vistos."""
         problems: list[str] = list(_PROBLEMAS)
-        if not self.deepseek_api_key:
+        if not self.deepseek_api_key and not self.gemini_api_key and not self.openai_api_key:
+            problems.append(
+                "Nenhuma API de nuvem configurada (DEEPSEEK_API_KEY, GEMINI_API_KEY ou "
+                "OPENAI_API_KEY): apenas modelos locais do Ollama ficarão disponíveis."
+            )
+        elif not self.deepseek_api_key and self.default_model.startswith("deepseek"):
             problems.append(
                 "DEEPSEEK_API_KEY ausente: tarefas com modelos 'deepseek-api' ou "
                 "'deepseek-reasoner' vão falhar."

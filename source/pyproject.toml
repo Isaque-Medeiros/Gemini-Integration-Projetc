@@ -45,6 +45,7 @@ dependencies = [
 # O RapidOCR depende de opencv-python (com GUI) e aqui usamos a versão headless.
 # Instale separado: pip install --no-deps rapidocr-onnxruntime
 ocr = ["rapidocr-onnxruntime>=1.3.0"]
+gemini = ["google-genai>=1.0.0"]
 dev = ["ruff>=0.4.0", "pytest>=8.0.0"]
 
 [project.scripts]

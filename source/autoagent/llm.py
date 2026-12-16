@@ -1,33 +1,43 @@
-"""Roteador de LLMs e cliente de chat unificado.
+"""Roteador multi-LLM e cliente de chat/visão unificado.
 
-Implementa a Camada 3 do documento: escolhe o "cérebro" (API DeepSeek na nuvem
-ou modelos locais via Ollama) e expõe uma única função ``chat()`` para o resto
-do sistema.
+Escolhe o provedor adequado por chave explícita ou capacidade (``planner``,
+``vision``, ``coder``, ``fast_text``) entre DeepSeek, Google Gemini,
+OpenAI/OpenRouter e modelos locais via Ollama (texto e VLM).
 
 Decisões de projeto:
-  * Cliente HTTP mínimo (SDK ``openai``), sem LangChain — menos dependências,
-    menos breaking changes, e Ollama já fala o protocolo OpenAI.
-  * ``chat()`` sempre devolve texto (``str``); quem chama decide o parsing.
-  * Falha de modelo local com Ollama desligado degrada para a nuvem quando
-    ``PREFER_LOCAL_WHEN_OFFLINE=true``, em vez de derrubar a tarefa.
+  * ``chat()`` aceita tanto mensagens legadas ``[{"role": ..., "content": "..."}]``
+    quanto conteúdo multimodal (``ContentPart`` / lista com texto e imagens).
+  * ``chat_vision()`` simplifica chamadas visuais com seleção automática de VLM.
+  * Para rotas somente texto (``deepseek-api`` / ``deepseek-reasoner`` /
+    ``deepseek-local``), imagens são removidas com segurança e substituídas por
+    descrição textual + OCR fallback, nunca enviando ``image_url`` inválido.
+  * Para Gemini, usa o SDK oficial ``google-genai`` (``Part.from_bytes``) quando
+    disponível, com fallback seguro para endpoint HTTP/OpenAI-compatible caso o
+    pacote não esteja instalado.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Literal, Mapping, Sequence
 
 from .config import Config
 from .logging_setup import get_logger
 
 log = get_logger("llm")
 
-Provider = Literal["deepseek-cloud", "ollama"]
+Provider = Literal["deepseek-cloud", "gemini", "openai-cloud", "ollama"]
+Capability = Literal["planner", "vision", "coder", "fast_text"]
+
+_GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_VLM_HINTS = ("vl", "vision", "llava", "minicpm", "moondream", "gemma3", "gemma4", "bakllava", "pixtral", "qwen2.5vl", "qwen2-vl")
 
 
 class LLMError(RuntimeError):
@@ -41,6 +51,28 @@ class LLMTimeout(LLMError):
 
 
 @dataclass(slots=True)
+class ContentPart:
+    """Bloco de conteúdo textual ou imagem para mensagens multimodais."""
+
+    type: Literal["text", "image"]
+    text: str = ""
+    data: bytes | bytearray | str | Path | None = None
+    mime_type: str = "image/jpeg"
+
+    @classmethod
+    def from_text(cls, text: str) -> "ContentPart":
+        return cls(type="text", text=text)
+
+    @classmethod
+    def from_image(
+        cls,
+        data: bytes | bytearray | str | Path,
+        mime_type: str = "",
+    ) -> "ContentPart":
+        return cls(type="image", data=data, mime_type=mime_type)
+
+
+@dataclass(slots=True)
 class Route:
     """Destino concreto de uma chamada de modelo."""
 
@@ -50,6 +82,265 @@ class Route:
     api_key: str
     model: str
     temperature: float
+    supports_vision: bool = False
+
+
+# --------------------------------------------------------------------------- #
+# Normalização e adaptação multimodal por provedor
+# --------------------------------------------------------------------------- #
+
+def _modelo_ollama_tem_visao(nome_modelo: str) -> bool:
+    baixo = (nome_modelo or "").strip().lower()
+    return any(tag in baixo for tag in _VLM_HINTS)
+
+
+def _inferir_mime(raw_bytes: bytes, hint: str = "") -> str:
+    if hint and "/" in hint:
+        return hint.strip().lower()
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def _normalizar_imagem(
+    data: bytes | bytearray | str | Path,
+    mime_type: str = "",
+) -> tuple[bytes, str]:
+    """Converte bytes/Path/base64/data-URI para ``(bytes_crus, mime_type)``."""
+    if isinstance(data, (bytes, bytearray)):
+        raw = bytes(data)
+        return raw, _inferir_mime(raw, mime_type)
+
+    if isinstance(data, Path):
+        if not data.exists():
+            raise LLMError(f"Arquivo de imagem não encontrado: {data}")
+        raw = data.read_bytes()
+        sufixo = data.suffix.lower()
+        hint = mime_type or {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }.get(sufixo, "")
+        return raw, _inferir_mime(raw, hint)
+
+    if isinstance(data, str):
+        texto = data.strip()
+        if texto.startswith("data:") and ";base64," in texto:
+            header, b64_payload = texto.split(";base64,", 1)
+            header_mime = header[5:].strip()
+            raw = base64.b64decode(b64_payload)
+            return raw, _inferir_mime(raw, mime_type or header_mime)
+
+        # Caminho de arquivo em string?
+        if len(texto) < 512 and "\n" not in texto:
+            caminho = Path(texto)
+            if caminho.exists() and caminho.is_file():
+                return _normalizar_imagem(caminho, mime_type=mime_type)
+
+        raw = base64.b64decode(texto)
+        return raw, _inferir_mime(raw, mime_type)
+
+    raise LLMError(f"Tipo de imagem não suportado: {type(data).__name__}")
+
+
+def _extrair_partes(content: Any) -> list[dict[str, Any]]:
+    """Normaliza ``message['content']`` em blocos internos ``text``/``image``."""
+    if content is None:
+        return []
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    if isinstance(content, ContentPart):
+        if content.type == "text":
+            return [{"type": "text", "text": content.text}]
+        return [{"type": "image", "data": content.data, "mime_type": content.mime_type}]
+    if not isinstance(content, (list, tuple)):
+        return [{"type": "text", "text": str(content)}]
+
+    partes: list[dict[str, Any]] = []
+    for item in content:
+        if isinstance(item, str):
+            partes.append({"type": "text", "text": item})
+        elif isinstance(item, ContentPart):
+            if item.type == "text":
+                partes.append({"type": "text", "text": item.text})
+            else:
+                partes.append({"type": "image", "data": item.data, "mime_type": item.mime_type})
+        elif isinstance(item, Mapping):
+            tipo = str(item.get("type") or "").strip().lower()
+            if tipo == "text":
+                partes.append({"type": "text", "text": str(item.get("text") or "")})
+            elif tipo == "image":
+                partes.append(
+                    {
+                        "type": "image",
+                        "data": item.get("data"),
+                        "mime_type": str(item.get("mime_type") or ""),
+                    }
+                )
+            elif tipo == "image_url":
+                img_obj = item.get("image_url")
+                url = img_obj.get("url", "") if isinstance(img_obj, Mapping) else str(img_obj or "")
+                partes.append(
+                    {
+                        "type": "image",
+                        "data": url,
+                        "mime_type": str(item.get("mime_type") or ""),
+                    }
+                )
+            elif "text" in item:
+                partes.append({"type": "text", "text": str(item["text"])})
+    return partes
+
+
+def mensagens_tem_imagem(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """Retorna ``True`` se alguma mensagem contém conteúdo de imagem."""
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str) or content is None:
+            continue
+        for parte in _extrair_partes(content):
+            if parte.get("type") == "image" and parte.get("data") is not None:
+                return True
+    return False
+
+
+def converter_para_openai(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Converte mensagens (texto ou multimodal) para o formato OpenAI/OpenRouter/Ollama."""
+    convertidas: list[dict[str, Any]] = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        if isinstance(content, str):
+            convertidas.append({"role": role, "content": content})
+            continue
+
+        partes = _extrair_partes(content)
+        tem_img = any(p.get("type") == "image" and p.get("data") is not None for p in partes)
+        if not tem_img:
+            texto = "\n".join(p.get("text", "") for p in partes if p.get("text"))
+            convertidas.append({"role": role, "content": texto})
+            continue
+
+        blocos: list[dict[str, Any]] = []
+        for parte in partes:
+            if parte["type"] == "text":
+                if parte.get("text"):
+                    blocos.append({"type": "text", "text": parte["text"]})
+            elif parte["type"] == "image" and parte.get("data") is not None:
+                raw, mime = _normalizar_imagem(parte["data"], parte.get("mime_type", ""))
+                b64 = base64.b64encode(raw).decode("ascii")
+                blocos.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{b64}"},
+                    }
+                )
+        convertidas.append({"role": role, "content": blocos})
+    return convertidas
+
+
+def converter_para_gemini(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    genai_types: Any = None,
+) -> tuple[str, list[Any]]:
+    """Converte mensagens para ``(system_instruction, contents)`` do Gemini.
+
+    Quando ``google.genai.types`` estiver disponível (ou passado em ``genai_types``),
+    usa ``types.Part.from_bytes(data=..., mime_type=...)``. Caso contrário, gera
+    estruturas compatíveis com dicionários/REST.
+    """
+    if genai_types is None:
+        try:
+            from google.genai import types as genai_types  # type: ignore[no-redef]
+        except ImportError:
+            genai_types = None
+
+    sistemas: list[str] = []
+    partes_usuario: list[Any] = []
+
+    for msg in messages:
+        role = str(msg.get("role") or "user").strip().lower()
+        partes = _extrair_partes(msg.get("content"))
+
+        if role == "system":
+            texto_sys = "\n".join(p.get("text", "") for p in partes if p.get("text"))
+            if texto_sys:
+                sistemas.append(texto_sys)
+            continue
+
+        prefixo = "[Assistente anterior]\n" if role == "assistant" else ""
+        for idx, parte in enumerate(partes):
+            if parte["type"] == "text":
+                texto = (prefixo if idx == 0 else "") + str(parte.get("text") or "")
+                if texto:
+                    if genai_types is not None and hasattr(genai_types, "Part"):
+                        partes_usuario.append(genai_types.Part.from_text(text=texto))
+                    else:
+                        partes_usuario.append({"text": texto})
+            elif parte["type"] == "image" and parte.get("data") is not None:
+                raw, mime = _normalizar_imagem(parte["data"], parte.get("mime_type", ""))
+                if genai_types is not None and hasattr(genai_types, "Part"):
+                    partes_usuario.append(genai_types.Part.from_bytes(data=raw, mime_type=mime))
+                else:
+                    partes_usuario.append(
+                        {
+                            "inline_data": {
+                                "mime_type": mime,
+                                "data": base64.b64encode(raw).decode("ascii"),
+                            }
+                        }
+                    )
+
+    return "\n\n".join(sistemas), partes_usuario
+
+
+def degradar_mensagens_para_texto(
+    messages: Sequence[Mapping[str, Any]],
+    ocr_fallback: str = "",
+) -> tuple[list[dict[str, str]], bool]:
+    """Remove blocos de imagem para rotas somente texto (ex.: DeepSeek).
+
+    Preserva todo texto existente e injeta aviso + OCR fallback se informado.
+    Retorna ``(mensagens_texto, tinha_imagem)``.
+    """
+    limpas: list[dict[str, str]] = []
+    tinha_imagem = False
+    aviso_ocr = f"\n[Contexto OCR da tela]\n{ocr_fallback.strip()}" if ocr_fallback.strip() else ""
+
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        if isinstance(content, str):
+            limpas.append({"role": role, "content": content})
+            continue
+
+        partes = _extrair_partes(content)
+        textos: list[str] = []
+        imgs_nesta_msg = 0
+        for parte in partes:
+            if parte["type"] == "text" and parte.get("text"):
+                textos.append(str(parte["text"]))
+            elif parte["type"] == "image" and parte.get("data") is not None:
+                imgs_nesta_msg += 1
+                tinha_imagem = True
+
+        if imgs_nesta_msg:
+            nota = (
+                f"[{imgs_nesta_msg} imagem(ns) omitida(s): rota somente texto]"
+                + (aviso_ocr if aviso_ocr else "")
+            )
+            aviso_ocr = ""  # injeta apenas uma vez
+            textos.append(nota)
+
+        limpas.append({"role": role, "content": "\n".join(t for t in textos if t)})
+
+    return limpas, tinha_imagem
 
 
 # --------------------------------------------------------------------------- #
@@ -57,35 +348,17 @@ class Route:
 # --------------------------------------------------------------------------- #
 
 class LLMClient:
-    """Fachada para os modelos configurados no ``.env``."""
+    """Fachada unificada e multimodal para os modelos configurados no ``.env``."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
         self._clients: dict[str, Any] = {}
+        self._gemini_client: Any = None
         self._ollama_ok: bool | None = None
         self._ollama_checked_at = 0.0
+        self._ollama_models: list[str] | None = None
 
-    # -- rotas --------------------------------------------------------------
-
-    def route(self, chave: str) -> Route:
-        chave = (chave or self.config.default_model).strip().lower()
-        cfg = self.config
-
-        if chave == "deepseek-api":
-            return Route(chave, "deepseek-cloud", cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.model_deepseek_api, 0.1)
-        if chave == "deepseek-reasoner":
-            return Route(chave, "deepseek-cloud", cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.model_deepseek_reasoner, 0.1)
-        if chave == "deepseek-local":
-            return Route(chave, "ollama", cfg.ollama_base_url, "ollama", cfg.model_deepseek_local, 0.1)
-        if chave == "gemma4-local":
-            return Route(chave, "ollama", cfg.ollama_base_url, "ollama", cfg.model_gemma_local, 0.2)
-
-        raise LLMError(
-            f"Modelo desconhecido: {chave!r}. Use deepseek-api, deepseek-reasoner, "
-            "deepseek-local ou gemma4-local."
-        )
-
-    # -- saúde --------------------------------------------------------------
+    # -- saúde / capacidades ------------------------------------------------
 
     def ollama_available(self, ttl_s: float = 30.0) -> bool:
         """Verifica ``/api/tags`` do Ollama, com cache curto."""
@@ -93,28 +366,164 @@ class LLMClient:
         if self._ollama_ok is not None and (agora - self._ollama_checked_at) < ttl_s:
             return self._ollama_ok
 
-        # base_url aponta para .../v1 ; a API nativa fica na raiz
         base = self.config.ollama_base_url.rstrip("/")
         if base.endswith("/v1"):
             base = base[:-3]
         try:
             with urllib.request.urlopen(f"{base}/api/tags", timeout=3) as resp:
                 self._ollama_ok = resp.status == 200
+                if self._ollama_ok:
+                    try:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        self._ollama_models = [
+                            str(m.get("name") or "") for m in payload.get("models", []) if m.get("name")
+                        ]
+                    except Exception:  # noqa: BLE001
+                        self._ollama_models = []
         except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError):
             self._ollama_ok = False
+            self._ollama_models = None
         self._ollama_checked_at = agora
         return self._ollama_ok
 
-    def cloud_configured(self) -> bool:
+    def _ollama_tem_modelo(self, nome_modelo: str) -> bool:
+        if not self.ollama_available():
+            return False
+        # Se ollama_available() foi mockado em teste sem popular _ollama_models, assume disponível.
+        if self._ollama_models is None:
+            return True
+        alvo = (nome_modelo or "").strip().lower()
+        if not alvo:
+            return False
+        base_alvo = alvo.split(":")[0]
+        return any(m.lower() == alvo or m.lower().startswith(f"{base_alvo}:") or m.lower() == base_alvo for m in self._ollama_models)
+
+    def deepseek_configured(self) -> bool:
         return bool(self.config.deepseek_api_key)
+
+    def gemini_configured(self) -> bool:
+        return bool(self.config.gemini_api_key)
+
+    def openai_configured(self) -> bool:
+        return bool(self.config.openai_api_key)
+
+    def cloud_configured(self) -> bool:
+        return bool(
+            self.config.deepseek_api_key
+            or self.config.gemini_api_key
+            or self.config.openai_api_key
+        )
+
+    # -- rotas --------------------------------------------------------------
+
+    def select_route(self, capability: Capability, preferred_model: str = "") -> str:
+        """Escolhe o melhor modelo disponível para a capacidade pedida."""
+        cfg = self.config
+        pref = (preferred_model or "").strip().lower()
+
+        if pref and pref != "auto":
+            rota_pref = self.route(pref)
+            if capability != "vision" or rota_pref.supports_vision:
+                return pref
+            if not cfg.vision_enabled:
+                return pref
+
+        if capability == "vision":
+            if not cfg.vision_enabled:
+                return self.select_route("planner", preferred_model="")
+            if cfg.prefer_local_when_offline and self._ollama_tem_modelo(cfg.model_vision_local):
+                return "vision-local"
+            if self.gemini_configured():
+                return "gemini-flash"
+            if self.openai_configured():
+                return "vision-cloud"
+            if self._ollama_tem_modelo(cfg.model_vision_local):
+                return "vision-local"
+            if pref and pref != "auto":
+                return pref
+            return self.select_route("planner")
+
+        if capability == "coder":
+            if self.deepseek_configured():
+                return "deepseek-reasoner"
+            if self.gemini_configured():
+                return "gemini-pro"
+            if self.openai_configured():
+                return "vision-cloud"
+            if self.ollama_available():
+                return "deepseek-local"
+            return cfg.default_model if cfg.default_model != "auto" else "deepseek-api"
+
+        if capability == "fast_text":
+            if self.ollama_available():
+                return "gemma4-local"
+            if self.gemini_configured():
+                return "gemini-flash"
+            if self.deepseek_configured():
+                return "deepseek-api"
+            if self.openai_configured():
+                return "vision-cloud"
+            return cfg.default_model if cfg.default_model != "auto" else "deepseek-api"
+
+        # capability == "planner"
+        if self.deepseek_configured():
+            return "deepseek-api"
+        if self.gemini_configured():
+            return "gemini-flash"
+        if self.openai_configured():
+            return "vision-cloud"
+        if self.ollama_available():
+            return "deepseek-local"
+        return cfg.default_model if cfg.default_model != "auto" else "deepseek-api"
+
+    def route(self, chave: str) -> Route:
+        chave = (chave or self.config.default_model).strip().lower()
+        cfg = self.config
+
+        if chave == "auto":
+            chave = self.select_route("planner")
+
+        if chave == "deepseek-api":
+            return Route(chave, "deepseek-cloud", cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.model_deepseek_api, 0.1, False)
+        if chave == "deepseek-reasoner":
+            return Route(chave, "deepseek-cloud", cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.model_deepseek_reasoner, 0.1, False)
+        if chave == "deepseek-local":
+            return Route(chave, "ollama", cfg.ollama_base_url, "ollama", cfg.model_deepseek_local, 0.1, _modelo_ollama_tem_visao(cfg.model_deepseek_local))
+        if chave == "gemma4-local":
+            return Route(chave, "ollama", cfg.ollama_base_url, "ollama", cfg.model_gemma_local, 0.2, _modelo_ollama_tem_visao(cfg.model_gemma_local))
+        if chave == "gemini-flash":
+            return Route(chave, "gemini", _GEMINI_OPENAI_BASE_URL, cfg.gemini_api_key, cfg.model_gemini_fast, 0.1, True)
+        if chave == "gemini-pro":
+            return Route(chave, "gemini", _GEMINI_OPENAI_BASE_URL, cfg.gemini_api_key, cfg.model_gemini_reasoning, 0.1, True)
+        if chave == "vision-local":
+            return Route(chave, "ollama", cfg.ollama_base_url, "ollama", cfg.model_vision_local, 0.1, True)
+        if chave == "vision-cloud":
+            if cfg.openai_api_key or not cfg.gemini_api_key:
+                return Route(chave, "openai-cloud", cfg.openai_base_url, cfg.openai_api_key, cfg.model_vision_cloud, 0.1, True)
+            return Route(chave, "gemini", _GEMINI_OPENAI_BASE_URL, cfg.gemini_api_key, cfg.model_gemini_fast, 0.1, True)
+
+        raise LLMError(
+            f"Modelo desconhecido: {chave!r}. Use auto, deepseek-api, deepseek-reasoner, "
+            "deepseek-local, gemma4-local, gemini-flash, gemini-pro, vision-local ou vision-cloud."
+        )
 
     def describe(self) -> dict[str, Any]:
         return {
-            "deepseek_api": "configurada" if self.cloud_configured() else "SEM CHAVE",
+            "deepseek_api": "configurada" if self.deepseek_configured() else "SEM CHAVE",
+            "gemini_api": "configurada" if self.gemini_configured() else "SEM CHAVE",
+            "openai_api": "configurada" if self.openai_configured() else "SEM CHAVE",
             "ollama": "online" if self.ollama_available(ttl_s=0) else "offline",
+            "vision_enabled": self.config.vision_enabled,
+            "som_overlay_enabled": self.config.som_overlay_enabled,
             "modelos_locais": {
                 "deepseek-local": self.config.model_deepseek_local,
                 "gemma4-local": self.config.model_gemma_local,
+                "vision-local": self.config.model_vision_local,
+            },
+            "modelos_nuvem": {
+                "gemini-flash": self.config.model_gemini_fast,
+                "gemini-pro": self.config.model_gemini_reasoning,
+                "vision-cloud": self.config.model_vision_cloud,
             },
         }
 
@@ -134,8 +543,13 @@ class LLMClient:
             ) from exc
 
         if not route.api_key:
+            variavel = {
+                "deepseek-cloud": "DEEPSEEK_API_KEY",
+                "openai-cloud": "OPENAI_API_KEY",
+                "gemini": "GEMINI_API_KEY",
+            }.get(route.provider, "API_KEY")
             raise LLMError(
-                f"DEEPSEEK_API_KEY não configurada no .env — necessária para o modelo "
+                f"{variavel} não configurada no .env — necessária para o modelo "
                 f"'{route.chave}'."
             )
 
@@ -143,51 +557,197 @@ class LLMClient:
             api_key=route.api_key,
             base_url=route.base_url,
             timeout=self.config.llm_timeout_s,
-            max_retries=0,  # controlamos retry aqui para logar cada tentativa
+            max_retries=0,
         )
         self._clients[cache_key] = client
         return client
 
+    def _gemini_sdk_client(self, route: Route) -> Any | None:
+        """Retorna ``google.genai.Client`` se o SDK estiver instalado."""
+        if not route.api_key:
+            raise LLMError(
+                f"GEMINI_API_KEY não configurada no .env — necessária para o modelo '{route.chave}'."
+            )
+        if self._gemini_client is not None:
+            return self._gemini_client
+        try:
+            from google import genai
+        except ImportError:
+            return None
+
+        self._gemini_client = genai.Client(api_key=route.api_key)
+        return self._gemini_client
+
+    def _chamar_gemini(
+        self,
+        route: Route,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_json: bool = False,
+    ) -> tuple[str, Any]:
+        """Executa chamada via ``google-genai`` ou fallback OpenAI-compatible."""
+        sdk_client = self._gemini_sdk_client(route)
+        if sdk_client is None:
+            # Fallback seguro quando google-genai não estiver instalado
+            openai_client = self._client_for(route)
+            payload_msgs = converter_para_openai(messages)
+            kwargs: dict[str, Any] = {
+                "model": route.model,
+                "messages": payload_msgs,
+                "temperature": route.temperature if temperature is None else temperature,
+            }
+            if max_tokens:
+                kwargs["max_tokens"] = max_tokens
+            if response_json:
+                kwargs["response_format"] = {"type": "json_object"}
+            resp = openai_client.chat.completions.create(**kwargs)
+            return (resp.choices[0].message.content or "").strip(), getattr(resp, "usage", None)
+
+        from google.genai import types as genai_types
+
+        system_instruction, contents = converter_para_gemini(messages, genai_types=genai_types)
+        cfg_kwargs: dict[str, Any] = {
+            "temperature": route.temperature if temperature is None else temperature,
+        }
+        if max_tokens:
+            cfg_kwargs["max_output_tokens"] = max_tokens
+        if system_instruction:
+            cfg_kwargs["system_instruction"] = system_instruction
+        if response_json:
+            cfg_kwargs["response_mime_type"] = "application/json"
+
+        gen_config = (
+            genai_types.GenerateContentConfig(**cfg_kwargs)
+            if hasattr(genai_types, "GenerateContentConfig")
+            else cfg_kwargs
+        )
+        resp = sdk_client.models.generate_content(
+            model=route.model,
+            contents=contents,
+            config=gen_config,
+        )
+        texto = (getattr(resp, "text", None) or "").strip()
+        usage_meta = getattr(resp, "usage_metadata", None)
+        uso = None
+        if usage_meta is not None:
+            uso = {
+                "prompt_tokens": getattr(usage_meta, "prompt_token_count", None),
+                "completion_tokens": getattr(usage_meta, "candidates_token_count", None),
+                "prompt_cache_hit_tokens": getattr(usage_meta, "cached_content_token_count", 0) or 0,
+            }
+        return texto, uso
+
+    def _registrar_telemetria(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        resposta: str,
+        route: Route,
+        uso: Any,
+        *,
+        motivo_extra: str = "",
+    ) -> None:
+        try:
+            from .token_optimizer import obter_telemetria, registrar_chamada
+
+            registrar_chamada(
+                list(messages),
+                resposta,
+                route.chave,
+                route.provider == "ollama",
+                uso=uso,
+            )
+            if motivo_extra:
+                motivos = obter_telemetria().motivos
+                if motivo_extra not in motivos:
+                    motivos.append(motivo_extra)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _resolver_fallback_ollama_offline(self, route: Route, tem_imagem: bool) -> Route:
+        if not self.config.prefer_local_when_offline:
+            raise LLMError(
+                "Ollama não está respondendo em "
+                f"{self.config.ollama_base_url}. Inicie o Ollama ou use um modelo da nuvem."
+            )
+
+        if tem_imagem:
+            if self.gemini_configured():
+                log.warning("Ollama offline; degradando '%s' para 'gemini-flash'.", route.chave)
+                return self.route("gemini-flash")
+            if self.openai_configured():
+                log.warning("Ollama offline; degradando '%s' para 'vision-cloud'.", route.chave)
+                return self.route("vision-cloud")
+
+        if self.deepseek_configured():
+            log.warning("Ollama offline; degradando '%s' para 'deepseek-api'.", route.chave)
+            return self.route("deepseek-api")
+        if self.gemini_configured():
+            log.warning("Ollama offline; degradando '%s' para 'gemini-flash'.", route.chave)
+            return self.route("gemini-flash")
+        if self.openai_configured():
+            log.warning("Ollama offline; degradando '%s' para 'vision-cloud'.", route.chave)
+            return self.route("vision-cloud")
+
+        raise LLMError(
+            "Ollama não está respondendo em "
+            f"{self.config.ollama_base_url}. Inicie o Ollama ou configure uma chave de nuvem."
+        )
+
     def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         chave: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
         response_json: bool = False,
         deadline: float | None = None,
+        ocr_fallback: str = "",
     ) -> str:
-        """Envia uma conversa e devolve o texto da resposta.
+        """Envia conversa (texto ou multimodal) e devolve o texto da resposta.
 
-        ``response_json=True`` pede ``response_format=json_object`` (suportado
-        pela API DeepSeek e pelo Ollama); se o provedor recusar, tenta de novo
-        sem o parâmetro.
+        ``response_json=True`` pede saída em JSON estruturado quando suportado;
+        se o provedor recusar, tenta novamente sem o parâmetro.
         """
-        route = self.route(chave or self.config.default_model)
+        tem_imagem = mensagens_tem_imagem(messages)
+        chave_pedida = (chave or self.config.default_model).strip().lower()
+        if chave_pedida == "auto":
+            chave_pedida = self.select_route("vision" if tem_imagem else "planner")
 
+        route = self.route(chave_pedida)
         if route.provider == "ollama" and not self.ollama_available():
-            if self.config.prefer_local_when_offline and self.cloud_configured():
-                log.warning(
-                    "Ollama offline; degradando '%s' para 'deepseek-api'.", route.chave
-                )
-                route = self.route("deepseek-api")
-            else:
-                raise LLMError(
-                    "Ollama não está respondendo em "
-                    f"{self.config.ollama_base_url}. Inicie o Ollama ou use um modelo da nuvem."
-                )
+            route = self._resolver_fallback_ollama_offline(route, tem_imagem)
 
-        client = self._client_for(route)
-        kwargs: dict[str, Any] = {
-            "model": route.model,
-            "messages": messages,
-            "temperature": route.temperature if temperature is None else temperature,
-        }
-        if max_tokens:
-            kwargs["max_tokens"] = max_tokens
-        if response_json:
-            kwargs["response_format"] = {"type": "json_object"}
+        mensagens_envio: Sequence[Mapping[str, Any]] = messages
+        motivo_degradacao = ""
+        if tem_imagem and not route.supports_vision:
+            mensagens_envio, _ = degradar_mensagens_para_texto(messages, ocr_fallback=ocr_fallback)
+            motivo_degradacao = f"visao degradada para texto em '{route.chave}'"
+            log.warning(
+                "Modelo '%s' não aceita imagem; degradando chamada visual para texto + OCR.",
+                route.chave,
+            )
+
+        openai_msgs = (
+            converter_para_openai(mensagens_envio)
+            if route.provider != "gemini"
+            else []
+        )
+        kwargs: dict[str, Any] = {}
+        client: Any = None
+        if route.provider != "gemini":
+            client = self._client_for(route)
+            kwargs = {
+                "model": route.model,
+                "messages": openai_msgs,
+                "temperature": route.temperature if temperature is None else temperature,
+            }
+            if max_tokens:
+                kwargs["max_tokens"] = max_tokens
+            if response_json:
+                kwargs["response_format"] = {"type": "json_object"}
 
         ultimo_erro: Exception | None = None
         tentativas = max(1, self.config.llm_max_retries)
@@ -195,45 +755,53 @@ class LLMClient:
             if deadline is not None and time.monotonic() >= deadline:
                 raise LLMTimeout("Prazo da tarefa esgotado antes da chamada ao modelo.")
             try:
-                cliente = client
-                if deadline is not None:
-                    restante = max(1.0, min(float(self.config.llm_timeout_s), deadline - time.monotonic()))
-                    try:
-                        cliente = client.with_options(timeout=restante)
-                    except AttributeError:  # SDK antigo sem with_options
-                        cliente = client
-                resposta = cliente.chat.completions.create(**kwargs)
-                conteúdo = (resposta.choices[0].message.content or "").strip()
-                if not conteúdo:
+                if route.provider == "gemini":
+                    conteudo, uso = self._chamar_gemini(
+                        route,
+                        mensagens_envio,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        response_json=response_json,
+                    )
+                else:
+                    cliente = client
+                    if deadline is not None:
+                        restante = max(
+                            1.0,
+                            min(float(self.config.llm_timeout_s), deadline - time.monotonic()),
+                        )
+                        try:
+                            cliente = client.with_options(timeout=restante)
+                        except AttributeError:
+                            cliente = client
+                    resposta = cliente.chat.completions.create(**kwargs)
+                    conteudo = (resposta.choices[0].message.content or "").strip()
+                    uso = getattr(resposta, "usage", None)
+
+                if not conteudo:
                     raise LLMError("Resposta vazia do modelo.")
                 log.debug(
                     "LLM ok | modelo=%s | tentativa=%d | chars=%d",
-                    route.chave, tentativa, len(conteúdo),
+                    route.chave,
+                    tentativa,
+                    len(conteudo),
                 )
-                # Telemetria de consumo (não deve quebrar a chamada em hipótese alguma).
-                try:
-                    from .token_optimizer import registrar_chamada
-
-                    registrar_chamada(
-                        messages,
-                        conteúdo,
-                        route.chave,
-                        route.provider == "ollama",
-                        uso=getattr(resposta, "usage", None),
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-                return conteúdo
-            except Exception as exc:  # SDK levanta várias subclasses
+                self._registrar_telemetria(
+                    mensagens_envio,
+                    conteudo,
+                    route,
+                    uso,
+                    motivo_extra=motivo_degradacao,
+                )
+                return conteudo
+            except Exception as exc:  # noqa: BLE001
                 ultimo_erro = exc
                 texto = str(exc)
-                # response_format não suportado -> tenta sem
                 if response_json and "response_format" in texto and "response_format" in kwargs:
                     kwargs.pop("response_format", None)
                     log.warning("Provedor recusou response_format; repetindo como texto.")
                     continue
-                # erros não recuperáveis
-                if any(m in texto.lower() for m in ("invalid api key", "authentication", "401", "insufficient balance")):
+                if any(m in texto.lower() for m in ("invalid api key", "api_key_invalid", "authentication", "401", "403", "insufficient balance")):
                     break
                 if deadline is not None and time.monotonic() >= deadline:
                     raise LLMTimeout("Prazo da tarefa esgotado durante a chamada ao modelo.") from exc
@@ -243,26 +811,35 @@ class LLMClient:
                         espera = min(espera, max(0.0, deadline - time.monotonic()))
                     log.warning(
                         "Falha no LLM (%s/%s) modelo=%s: %s — retry em %ss",
-                        tentativa, tentativas, route.chave, texto[:200], espera,
+                        tentativa,
+                        tentativas,
+                        route.chave,
+                        texto[:200],
+                        espera,
                     )
                     time.sleep(espera)
 
-        # Sincronia nuvem -> local: se a nuvem falhou de vez, o Ollama mantém a
-        # tarefa viva em vez de derrubar tudo. Só uma tentativa, com aviso claro.
         if route.provider != "ollama" and self.config.llm_fallback_local and self.ollama_available():
+            fallback_chave = (
+                "vision-local"
+                if (tem_imagem and self._ollama_tem_modelo(self.config.model_vision_local))
+                else "deepseek-local"
+            )
             log.warning(
-                "Nuvem falhou em '%s' (%s); degradando para 'deepseek-local'.",
+                "Nuvem falhou em '%s' (%s); degradando para '%s'.",
                 route.chave,
                 str(ultimo_erro)[:160],
+                fallback_chave,
             )
             try:
                 resposta = self.chat(
                     messages,
-                    chave="deepseek-local",
+                    chave=fallback_chave,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     response_json=response_json,
                     deadline=deadline,
+                    ocr_fallback=ocr_fallback,
                 )
                 try:
                     from .token_optimizer import obter_telemetria
@@ -280,6 +857,42 @@ class LLMClient:
 
     # -- conveniências ------------------------------------------------------
 
+    def chat_vision(
+        self,
+        instrucao_ou_mensagens: str | list[dict[str, Any]],
+        imagens: Sequence[bytes | bytearray | str | Path] | None = None,
+        *,
+        sistema: str = "",
+        chave: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_json: bool = False,
+        deadline: float | None = None,
+        ocr_fallback: str = "",
+    ) -> str:
+        """Envia prompt + imagem(ns) para a melhor rota de visão disponível."""
+        if isinstance(instrucao_ou_mensagens, str):
+            mensagens: list[dict[str, Any]] = []
+            if sistema:
+                mensagens.append({"role": "system", "content": sistema})
+            partes: list[dict[str, Any]] = [{"type": "text", "text": instrucao_ou_mensagens}]
+            for img in imagens or ():
+                partes.append({"type": "image", "data": img})
+            mensagens.append({"role": "user", "content": partes})
+        else:
+            mensagens = list(instrucao_ou_mensagens)
+
+        chave_escolhida = chave or self.select_route("vision")
+        return self.chat(
+            mensagens,
+            chave=chave_escolhida,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_json=response_json,
+            deadline=deadline,
+            ocr_fallback=ocr_fallback,
+        )
+
     def complete(
         self,
         instrucao: str,
@@ -289,7 +902,7 @@ class LLMClient:
         max_tokens: int | None = None,
         deadline: float | None = None,
     ) -> str:
-        mensagens: list[dict[str, str]] = []
+        mensagens: list[dict[str, Any]] = []
         if sistema:
             mensagens.append({"role": "system", "content": sistema})
         mensagens.append({"role": "user", "content": instrucao})
@@ -337,7 +950,6 @@ def extract_json(texto: str) -> Any:
             return json.loads(candidato)
         except json.JSONDecodeError:
             pass
-        # primeiros '{' ou '[' até o fechamento correspondente
         for abre, fecha in (("{", "}"), ("[", "]")):
             inicio = candidato.find(abre)
             fim = candidato.rfind(fecha)

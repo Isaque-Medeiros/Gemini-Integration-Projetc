@@ -78,10 +78,50 @@ _RE_DIGITAR = re.compile(
     r"\b(digit\w*|escrev\w*|col(a|e|ou|ando|ar)\b|insir\w*|type)\b", re.IGNORECASE
 )
 _RE_TELA_CHEIA = re.compile(r"tela cheia|tela inteira|fullscreen|maximiz\w* o v[íi]deo", re.IGNORECASE)
+_RE_VIDEO = re.compile(r"\bv[íi]deo\b", re.IGNORECASE)
 _RE_TOCAR = re.compile(r"\b(toc\w*|reproduz\w*|play|assist\w*|v[íi]deo)\b", re.IGNORECASE)
 _RE_URL = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
 _RE_MULTIPLO = re.compile(
     r"\b(depois|ent[ãa]o|em seguida|por fim|tamb[ée]m)\b|;|\be\b", re.IGNORECASE
+)
+_RE_BLOQUEAR_PC = re.compile(
+    r"\b(?:bloque\w*|tranc\w*|lock)\s+(?:a\s+m[áa]quina|o\s+pc|o\s+computador|o\s+windows|a\s+tela|a\s+sess[ãa]o|sess[ãa]o|screen|workstation)\b"
+    r"|^\s*(?:bloquear|trancar|lock)\s*(?:tela|pc|m[áa]quina)?\s*$",
+    re.IGNORECASE,
+)
+_RE_DESBLOQUEAR_PC = re.compile(
+    r"\b(?:desbloque\w*|unlock)\s+(?:a\s+m[áa]quina|o\s+pc|o\s+computador|o\s+windows|a\s+tela|a\s+sess[ãa]o|sess[ãa]o|screen|workstation)\b",
+    re.IGNORECASE,
+)
+_RE_MINIMIZAR_TUDO = re.compile(
+    r"^\s*(?:minimiz\w*\s+tudo|mostrar\s+[áa]rea\s+de\s+trabalho|ir\s+para\s+(?:a\s+)?[áa]rea\s+de\s+trabalho)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RE_ALTERNAR_JANELA = re.compile(
+    r"^\s*(?:altern\w*\s+(?:de\s+)?janela|mud\w*\s+de\s+janela|troc\w*\s+de\s+janela|alt\s*\+\s*tab|alt\s+tab)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RE_FECHAR_ABA = re.compile(
+    r"^\s*(?:fech\w*|encerr\w*)\s+(?:a\s+)?(?:aba|guia)(?:\s+atual)?\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RE_NOVA_ABA = re.compile(
+    r"^\s*(?:abr\w*\s+(?:uma\s+)?nova\s+(?:aba|guia)|nova\s+(?:aba|guia))\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RE_CAPTURA_RAPIDA = re.compile(
+    r"^\s*(?:captura\s+r[áa]pida|ferramenta\s+de\s+captura|recortar\s+tela|snipping\s+tool)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_RE_VOLUME_AUMENTAR = re.compile(
+    r"^\s*(?:aument\w*|sub\w*)\s+(?:o\s+)?volume\s*[.!]?\s*$", re.IGNORECASE
+)
+_RE_VOLUME_DIMINUIR = re.compile(
+    r"^\s*(?:diminu\w*|abaix\w*|reduz\w*)\s+(?:o\s+)?volume\s*[.!]?\s*$", re.IGNORECASE
+)
+_RE_VOLUME_MUDO = re.compile(
+    r"^\s*(?:silenci\w*|mut\w*|tir\w*\s+(?:o\s+)?som|ficar\s+mudo|mudo)\s*[.!]?\s*$",
+    re.IGNORECASE,
 )
 
 SITES_CONHECIDOS = {
@@ -334,9 +374,33 @@ def plano_deterministico(objetivo: str, site_padrao: str = "") -> list[dict[str,
         return None
     baixo = texto.lower()
 
+    # Fast-path de Sistema Operacional (bloqueio / desbloqueio / atalhos isolados)
+    if _RE_DESBLOQUEAR_PC.search(texto) and not _RE_BLOQUEAR_PC.search(texto):
+        return [{"acao": "unlock_workstation_unsupported"}]
+
+    if _RE_BLOQUEAR_PC.search(texto) and not _parece_multiplo(texto):
+        return [{"acao": "lock_workstation"}]
+
+    if _RE_MINIMIZAR_TUDO.match(texto):
+        return [{"acao": "hotkey", "teclas": ["win", "d"]}]
+    if _RE_ALTERNAR_JANELA.match(texto):
+        return [{"acao": "hotkey", "teclas": ["alt", "tab"]}]
+    if _RE_FECHAR_ABA.match(texto):
+        return [{"acao": "hotkey", "teclas": ["ctrl", "w"]}]
+    if _RE_NOVA_ABA.match(texto):
+        return [{"acao": "hotkey", "teclas": ["ctrl", "t"]}]
+    if _RE_CAPTURA_RAPIDA.match(texto):
+        return [{"acao": "hotkey", "teclas": ["win", "shift", "s"]}]
+    if _RE_VOLUME_AUMENTAR.match(texto):
+        return [{"acao": "press", "tecla": "volumeup"}]
+    if _RE_VOLUME_DIMINUIR.match(texto):
+        return [{"acao": "press", "tecla": "volumedown"}]
+    if _RE_VOLUME_MUDO.match(texto):
+        return [{"acao": "press", "tecla": "volumemute"}]
+
     # Tela cheia (com ou sem abrir o vídeo antes)
     if _RE_TELA_CHEIA.search(texto):
-        if "v[íi]deo" in baixo or _RE_TOCAR.search(texto):
+        if _RE_VIDEO.search(texto) or _RE_TOCAR.search(texto):
             # Já numa página de vídeo do YouTube? O título fica "Título - YouTube";
             # a home é só "YouTube" — bom sinal determinístico.
             return [{"acao": "clicar_primeiro_video"}, {"acao": "fullscreen"}]
@@ -409,7 +473,8 @@ def plano_deterministico(objetivo: str, site_padrao: str = "") -> list[dict[str,
 # Ações que mudam o estado do mundo (contam como progresso).
 ACOES_PRODUTIVAS = {
     "click_text", "click_xy", "type", "hotkey", "press", "scroll", "drag",
-    "open_app", "navigate", "focus_window", "fullscreen", "objetivo_concluido",
+    "open_app", "navigate", "focus_window", "fullscreen", "lock_workstation",
+    "objetivo_concluido",
 }
 
 _SISTEMA = """Você opera um Windows real, um passo por vez. NÃO vê imagens: recebe
@@ -472,6 +537,10 @@ class DesktopTimeout(DesktopError):
     """A automação de desktop excedeu o prazo da tarefa."""
 
     status = "TIMEOUT"
+
+
+class SecurityBoundaryError(DesktopError):
+    """Operação impedida por barreira de segurança nativa do Windows (ex.: Secure Desktop)."""
 
 
 # --------------------------------------------------------------------------- #
@@ -596,7 +665,7 @@ class DesktopJarvis:
         self._cache_ocr: dict[tuple, tuple[float, list[dict[str, Any]]]] = {}
         self._ocr_cache_ttl = 4.0
         self._ocr_usos = 0
-        self._orcamento_ocr = 3
+        self._orcamento_ocr = int(getattr(config, "jarvis_ocr_budget", 12) or 12)
         self._ultimo_ocr: list[dict[str, Any]] = []
         # UIA: cada varredura custa ~50 ms por tipo (mesmo vazia). Cache do
         # resultado completo + memória de tipos vazios por classe de janela.
@@ -890,19 +959,43 @@ class DesktopJarvis:
             " + Enter" if enviar else ""
         )
 
+    _SIMBOLOS_OCR_UTEIS = frozenset({"+", "-", "=", "*", "/", "×", "÷", "#", "%", "<", ">", "?"})
+    _CONTROLES_CHROME_GENERICOS = frozenset({
+        "minimizar", "maximizar", "restaurar", "fechar", "minimize", "maximize", "restore", "close",
+    })
+
+    @classmethod
+    def _ocr_token_util(cls, texto: str) -> bool:
+        limpo = (texto or "").strip()
+        if not limpo:
+            return False
+        if len(limpo) >= 3:
+            return True
+        if any(ch.isalnum() for ch in limpo):
+            return True
+        return limpo in cls._SIMBOLOS_OCR_UTEIS
+
+    @classmethod
+    def _contar_controles_uteis(cls, elementos: list[Elemento]) -> int:
+        return sum(
+            1
+            for e in elementos
+            if (e.nome or "").strip()
+            and e.nome.strip().lower() not in cls._CONTROLES_CHROME_GENERICOS
+        )
+
     def _resumir_ocr(self, itens: list[dict[str, Any]], limite: int = 30) -> tuple[str, int]:
         """Resume o OCR cobrindo topo E base da tela.
 
-        O sintoma real: numa tela densa, pegar só os primeiros 12 textos devolvia
-        a faixa das abas do navegador e o modelo nunca "via" o painel abaixo.
-        Aqui descartamos ruído (texto <= 2 chars, repetidos) e, se ainda houver
-        excesso, pegamos metade do topo e metade do fim.
+        Preserva tokens curtos alfanuméricos ou símbolos úteis de barra de
+        ferramentas (ex.: ``B``, ``I``, ``U``, ``+``, ``-``, ``OK``), descartando
+        apenas ruído de pontuação isolada.
         """
         vistos: set[str] = set()
         uteis: list[dict[str, Any]] = []
         for item in itens:
             texto = str(item.get("texto") or "").strip()
-            if len(texto) <= 2:  # ícones/letras soltas da barra de abas
+            if not self._ocr_token_util(texto):
                 continue
             chave = texto.lower()
             if chave in vistos:
@@ -1023,13 +1116,13 @@ class DesktopJarvis:
         return itens
 
     def _ocr_com_orcamento(self, max_itens: int = 25) -> tuple[list[dict[str, Any]], str]:
-        """OCR respeitando um orçamento por tarefa (cada leitura custa ~10 s)."""
-        orcamento = getattr(self, "_orcamento_ocr", 3)
+        """OCR respeitando o orçamento configurável por tarefa."""
+        orcamento = getattr(self, "_orcamento_ocr", 12)
         usos = getattr(self, "_ocr_usos", 0)
         if usos >= orcamento:
             ultimo = getattr(self, "_ultimo_ocr", []) or []
             return ultimo, (
-                f"orçamento de OCR esgotado ({usos} leituras, ~10 s cada); "
+                f"orçamento de OCR esgotado ({usos}/{orcamento} leituras); "
                 "reaproveitando a última leitura"
             )
 
@@ -1093,11 +1186,13 @@ class DesktopJarvis:
                 max_itens=max_itens,
             )
             partes.append(f"CONTROLES DA JANELA EM FOCO ({total}):\n{texto}")
+            if not incluir_ocr and self._contar_controles_uteis(elementos) < 5:
+                incluir_ocr = True  # poucos controles acionáveis úteis (ex.: só moldura do Chrome)
         elif not incluir_ocr:
             incluir_ocr = True  # sem UIA, OCR deixa de ser opcional
 
         if incluir_ocr:
-            textos = self.ocr_textos(max_itens=30)
+            textos = [t for t in self.ocr_textos(max_itens=40) if self._ocr_token_util(t.get("texto", ""))]
             if textos:
                 linhas = [f"- \"{t['texto']}\" @({t['x']},{t['y']})" for t in textos]
                 partes.append("TEXTOS NA TELA (OCR, coordenadas para click_xy):\n" + "\n".join(linhas))
@@ -1262,16 +1357,18 @@ class DesktopJarvis:
             return f"texto={texto[:60]}", self._clicar_texto(texto, janela_acao)
 
         if tipo == "click_xy":
-            x, y = int(acao.get("x") or 0), int(acao.get("y") or 0)
-            if not x and not y:
+            raw_x, raw_y = acao.get("x"), acao.get("y")
+            if raw_x is None or raw_y is None or raw_x == "" or raw_y == "":
                 raise DesktopError("'x' e 'y' obrigatórios para click_xy.")
+            ix, iy = int(raw_x), int(raw_y)
             pyautogui = _pyauto(self.config)
-            pyautogui.moveTo(x, y, duration=0.15)
+            pyautogui.moveTo(ix, iy, duration=0.15)
             botao = str(acao.get("botao") or "left")
             cliques = int(acao.get("cliques") or 1)
-            pyautogui.click(x, y, clicks=cliques, interval=0.08, button=botao)
+            pyautogui.click(ix, iy, clicks=cliques, interval=0.08, button=botao)
+            self._ultimo_clique = (ix, iy)
             time.sleep(0.4)
-            return f"({x},{y})", f"clicou ({x},{y}) botão={botao}"
+            return f"({ix},{iy})", f"clicou ({ix},{iy}) botão={botao}"
 
         if tipo == "mover":
             # Estava no prompt e na assinatura, mas sem implementação: o modelo
@@ -1410,6 +1507,26 @@ class DesktopJarvis:
             texto = (resumo or "nada encontrado no OCR") + total
             return "ocr", texto + (f" [{aviso}]" if aviso else "")
 
+        if tipo == "lock_workstation":
+            if os.name == "nt":
+                try:
+                    import ctypes
+
+                    if ctypes.windll.user32.LockWorkStation():
+                        return "lock_workstation", "estação bloqueada via Win32 LockWorkStation"
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("LockWorkStation falhou (%s); tentando Win+L.", exc)
+            _pyauto(self.config).hotkey("win", "l")
+            return "win+l", "estação bloqueada via atalho Win+L"
+
+        if tipo == "unlock_workstation_unsupported":
+            raise SecurityBoundaryError(
+                "Não é possível desbloquear uma sessão do Windows bloqueada (Winlogon / Secure Desktop): "
+                "o kernel do Windows bloqueia entrada sintética de mouse/teclado na tela de login por "
+                "segurança (UIPI). Sugestão: utilize o futuro modo Screen Shield (bloqueio lógico do Climo) "
+                "para bloqueio/desbloqueio remoto em automação assistida."
+            )
+
         if tipo == "screenshot":
             # Devolve texto do OCR: o modelo não vê imagem, e um caminho de
             # arquivo sozinho era a causa do laço de prints.
@@ -1422,8 +1539,8 @@ class DesktopJarvis:
 
         raise DesktopError(
             f"Ação desconhecida: {tipo!r}. Use click_text, click_xy, type, hotkey, press, "
-            "fullscreen, scroll, drag, open_app, navigate, focus_window, wait, ocr, "
-            "screenshot, objetivo_concluido ou done."
+            "fullscreen, scroll, drag, open_app, navigate, focus_window, lock_workstation, "
+            "wait, ocr, screenshot, objetivo_concluido ou done."
         )
 
     # -- seleção de resultado de vídeo -------------------------------------
@@ -1723,6 +1840,8 @@ class DesktopJarvis:
                         ociosos = 0
                         avisos_repeticao = 0
                         continue
+                    except SecurityBoundaryError:
+                        raise
                     except Exception as exc:  # noqa: BLE001 - plano ruim cai para o modelo
                         log.warning(
                             "Plano determinístico falhou para %r (%s); usando o modelo.",

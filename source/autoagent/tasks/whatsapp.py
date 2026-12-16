@@ -70,6 +70,12 @@ SELETORES = {
         '[data-testid="attach-menu-plus"]',
     ],
     "input_arquivo": ['input[type="file"]'],
+    "preview_anexo": [
+        'img[src^="blob:"]',
+        '[data-testid="media-editor"]',
+        'div[role="dialog"] canvas',
+        'div[role="dialog"] img',
+    ],
     "botao_enviar_anexo": [
         'div[role="button"][aria-label="Enviar"]',
         'span[data-icon="send"]',
@@ -436,14 +442,18 @@ def _enviar_por_busca(
         raise WhatsAppError("Barra de pesquisa do WhatsApp não encontrada (layout novo?).")
 
     _consultar_contato(page, busca, destinatario)
+    candidatos = _resultados_busca(page, destinatario)
     tentativas = 0
     cabecalho_ok = ""
     vistos: set[str] = set()
     while tentativas < 5:
-        _consultar_contato(page, busca, destinatario)
-        candidatos = _resultados_busca(page, destinatario)
         if not candidatos:
-            break
+            # Só refaz a busca se a consulta inicial não retornou candidatos visíveis.
+            page.wait_for_timeout(600)
+            _consultar_contato(page, busca, destinatario)
+            candidatos = _resultados_busca(page, destinatario)
+            if not candidatos:
+                break
         if tentativas >= len(candidatos):
             break
         indice = candidatos[tentativas]
@@ -494,6 +504,26 @@ def _enviar_por_busca(
     return f"Mensagem enviada para '{destinatario}'."
 
 
+def _aguardar_preview_anexo(page, timeout_ms: int = 10_000) -> bool:
+    """Aguarda a miniatura/modal do anexo ou o botão de envio ficar pronto."""
+    prazo = time.monotonic() + max(0.5, timeout_ms / 1000.0)
+    while time.monotonic() < prazo:
+        for chave in ("preview_anexo", "botao_enviar_anexo"):
+            for seletor in SELETORES[chave]:
+                try:
+                    loc = page.locator(seletor).first
+                    if loc.count() > 0 and loc.is_visible():
+                        if chave == "botao_enviar_anexo":
+                            is_enabled = getattr(loc, "is_enabled", None)
+                            if callable(is_enabled) and not is_enabled():
+                                continue
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+        page.wait_for_timeout(300)
+    return False
+
+
 def _anexar_e_enviar(page, caixa, anexo: Path, legenda: str, config: Config) -> None:
     """Anexa um arquivo usando o input file oculto e envia com legenda."""
     page.wait_for_timeout(500)
@@ -514,8 +544,10 @@ def _anexar_e_enviar(page, caixa, anexo: Path, legenda: str, config: Config) -> 
         page.wait_for_timeout(800)
         page.locator('input[type="file"]').first.set_input_files(str(anexo), timeout=15_000)
 
-    # A pré-visualização do documento abre um diálogo; espera o botão enviar.
-    page.wait_for_timeout(3000)
+    # Aguarda confirmação visual do preview/modal antes de digitar legenda e enviar.
+    if not _aguardar_preview_anexo(page, timeout_ms=12_000):
+        log.warning("Preview do anexo não confirmado dentro do prazo; verificando botão enviar.")
+
     if legenda:
         try:
             legenda_box = page.locator('div[contenteditable="true"]').last
@@ -527,10 +559,16 @@ def _anexar_e_enviar(page, caixa, anexo: Path, legenda: str, config: Config) -> 
 
     botao = _primeiro(page, "botao_enviar_anexo", timeout_ms=10_000)
     if botao is None:
-        page.keyboard.press("Enter")
-    else:
-        botao.click()
+        imagem = _screenshot(page, config.logs_dir, "whatsapp_sem_enviar_anexo")
+        raise WhatsAppError(
+            "Botão de enviar anexo não ficou disponível após anexar o arquivo. "
+            f"Evidência: {imagem or '(sem screenshot)'}"
+        )
+    is_enabled = getattr(botao, "is_enabled", None)
+    if callable(is_enabled) and not is_enabled():
+        page.wait_for_timeout(1000)
+    botao.click()
 
     # Confirma que o diálogo sumiu (envio concluído).
-    page.wait_for_timeout(4000)
+    page.wait_for_timeout(3000)
     log.info("WhatsApp: anexo %s enviado", anexo.name)
