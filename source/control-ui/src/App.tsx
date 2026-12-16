@@ -4,12 +4,14 @@ import {
   Image as ImageIcon,
   Menu,
   MessageSquare,
+  Monitor,
   Shield,
   Square,
   X,
 } from 'lucide-react'
 import { ApiError, controlApi, getSavedToken, saveToken } from './api'
 import { ChatView } from './components/ChatView'
+import { LiveStreamView } from './components/LiveStreamView'
 import { MediaGalleryView } from './components/MediaGalleryView'
 import { SecurityPanelView } from './components/SecurityPanelView'
 import { TimelineView } from './components/TimelineView'
@@ -29,6 +31,7 @@ import type {
 
 const NAV_ITEMS: Array<{ key: ViewKey; label: string; icon: typeof MessageSquare }> = [
   { key: 'chat', label: 'Chat Jarvis', icon: MessageSquare },
+  { key: 'live', label: 'Tela ao Vivo', icon: Monitor },
   { key: 'timeline', label: 'Timeline & Logs', icon: Activity },
   { key: 'media', label: 'Mídias & Relatórios', icon: ImageIcon },
   { key: 'security', label: 'Segurança & Modelos', icon: Shield },
@@ -456,8 +459,27 @@ export function App() {
                     setSelectedMedia(item)
                     setView('media')
                   }}
+                  onRefreshChat={async () => {
+                    const refreshed = await controlApi.getChat(token)
+                    setMessages(refreshed.messages || [])
+                  }}
                 />
               </div>
+            )}
+
+            {view === 'live' && (
+              <LiveStreamView
+                token={token}
+                shield={shield}
+                segurancaRestrita={Boolean(settings?.seguranca_restrita)}
+                onMediaCreated={(item) => {
+                  setMedia((prev) => [item, ...prev.filter((m) => m.name !== item.name)])
+                }}
+                onOpenMedia={(item) => {
+                  setSelectedMedia(item)
+                  setView('media')
+                }}
+              />
             )}
 
             {view === 'timeline' && (

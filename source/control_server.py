@@ -54,11 +54,24 @@ from autoagent.screen_shield import (
 )
 from autoagent.security import is_within, safe_filename
 from autoagent.skill_memory import SkillMemory
+from autoagent.stream_server import ScreenStreamer, StreamError, negotiate_webrtc_offer
+from autoagent.voice import VoiceError, VoiceService, validar_risco_voz
 
 log = get_logger("control_server")
 
 MAX_CORPO = 512 * 1024
-CONTROL_UI_DIST = Path(__file__).resolve().parent / "control-ui" / "dist"
+
+
+def resolve_control_ui_dist() -> Path:
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        cand = Path(meipass) / "control-ui" / "dist"
+        if cand.is_dir():
+            return cand
+    return Path(__file__).resolve().parent / "control-ui" / "dist"
+
+
+CONTROL_UI_DIST = resolve_control_ui_dist()
 
 MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".md"})
 MIME_OVERRIDES = {
@@ -423,6 +436,8 @@ class ControlPlaneService:
         event_bus: EventBus | None = None,
         llm_client: LLMClient | None = None,
         executor: Any | None = None,
+        streamer: ScreenStreamer | None = None,
+        voice: VoiceService | None = None,
         auto_dispatch: bool = True,
     ) -> None:
         self.config = config
@@ -431,6 +446,8 @@ class ControlPlaneService:
         self.llm = llm_client or LLMClient(config)
         self.queue_processor = QueueProcessor(config, executor=executor)
         self.reporter = self.queue_processor.reporter
+        self.streamer = streamer or ScreenStreamer(config)
+        self.voice = voice or VoiceService(config)
         self.rate_limiter = AuthRateLimiter()
         self.auto_dispatch = auto_dispatch
 
@@ -439,6 +456,30 @@ class ControlPlaneService:
         self._dispatch_queue: queue_lib.Queue[Path | None] = queue_lib.Queue()
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
+        self.bus.subscribe(self._on_bus_event_for_stream)
+
+    def _on_bus_event_for_stream(self, ev: dict[str, Any]) -> None:
+        ev_type = str(ev.get("type") or "")
+        data = ev.get("data") or {}
+        if ev_type == "task.started":
+            self.streamer.update_telemetry(
+                active_task_id=str(data.get("id") or ""),
+                active_step="0",
+                active_action=str(data.get("engine") or data.get("tipo") or "Iniciando"),
+            )
+        elif ev_type == "task.step":
+            self.streamer.update_telemetry(
+                active_task_id=str(data.get("id") or ""),
+                active_step=f"{data.get('step', '?')}/{data.get('total_steps', '?')}",
+                active_action=f"{data.get('acao', '')} {data.get('alvo', '')}".strip()[:80],
+            )
+        elif ev_type in {"task.completed", "task.failed"}:
+            self.streamer.update_telemetry(
+                active_task_id="",
+                active_step="",
+                active_action="",
+                som_boxes=[],
+            )
 
     def start_worker(self) -> None:
         if self._worker_thread is not None and self._worker_thread.is_alive():
@@ -472,6 +513,8 @@ class ControlPlaneService:
         self._dispatch_queue.put(None)
         if self._worker_thread is not None and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=3)
+        self.bus.unsubscribe(self._on_bus_event_for_stream)
+        self.streamer.close()
 
     # -- Autenticação -------------------------------------------------------
 
@@ -954,6 +997,165 @@ class ControlPlaneService:
         res = ativar_screen_shield(self.config, motivo=motivo, pin=pin, lancar_overlay=False)
         return 200, {"ok": True, "shield": res}
 
+    # -- Streaming ao Vivo & Controle Remoto (Fase 6) -----------------------
+
+    def stream_status(self) -> dict[str, Any]:
+        return self.streamer.status()
+
+    def configure_stream(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return self.streamer.configure(
+            monitor_index=payload.get("monitor_index") if "monitor_index" in payload else None,
+            fps=payload.get("fps") if "fps" in payload else None,
+            scale=payload.get("scale") if "scale" in payload else None,
+            quality=payload.get("quality") if "quality" in payload else None,
+            image_format=str(payload["image_format"]) if "image_format" in payload else None,
+            remote_control_enabled=(
+                bool(payload["remote_control_enabled"])
+                if "remote_control_enabled" in payload
+                else None
+            ),
+        )
+
+    def stream_snapshot(self, payload: Mapping[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        p = payload or {}
+        mon = p.get("monitor_index")
+        try:
+            media_item = self.streamer.capture_instant_snapshot(
+                monitor_index=int(mon) if mon is not None else None
+            )
+            return 200, {"ok": True, "media": media_item}
+        except Exception as exc:  # noqa: BLE001
+            return 500, {"ok": False, "erro": str(exc)}
+
+    def stream_clip(self, payload: Mapping[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        p = payload or {}
+        mon = p.get("monitor_index")
+        dur = float(p.get("duration_s") or 5.0)
+        try:
+            media_item = self.streamer.record_clip(
+                duration_s=dur,
+                monitor_index=int(mon) if mon is not None else None,
+            )
+            return 200, {"ok": True, "media": media_item}
+        except Exception as exc:  # noqa: BLE001
+            return 500, {"ok": False, "erro": str(exc)}
+
+    def handle_remote_input(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        try:
+            res = self.streamer.handle_remote_input(payload)
+            return 200, res
+        except StreamError as exc:
+            return 403, {"ok": False, "erro": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return 400, {"ok": False, "erro": str(exc)}
+
+    # -- Pipeline de Voz STT/TTS (Fase 6) -----------------------------------
+
+    def voice_status(self) -> dict[str, Any]:
+        return self.voice.status()
+
+    def voice_transcribe(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        audio_b64 = str(payload.get("audio_base64") or "")
+        mime_type = str(payload.get("mime_type") or "audio/webm")
+        language = str(payload.get("language") or "")
+        confirmar = bool(payload.get("confirmar", False))
+        auto_execute = bool(payload.get("auto_execute", False))
+        modelo = str(payload.get("modelo") or self.config.default_model or "auto")
+        conversation_id = str(payload.get("conversation_id") or "default")
+
+        try:
+            res = self.voice.transcribe_base64(
+                audio_b64,
+                mime_type=mime_type,
+                language=language,
+                confirmed=confirmar,
+            )
+        except VoiceError as exc:
+            return 400, {"ok": False, "erro": str(exc)}
+
+        safety = res["safety"]
+        if auto_execute and res["text"]:
+            if safety["requires_confirmation"] and not confirmar:
+                return 200, {
+                    **res,
+                    "requires_confirmation": True,
+                    "confirmation_reason": safety["confirmation_reason"],
+                    "dispatched": False,
+                }
+            code, chat_res = self.handle_chat(
+                {
+                    "message": res["text"],
+                    "modelo": modelo,
+                    "confirmar": True if safety["confirmed_by_phrase"] or confirmar else False,
+                    "conversation_id": conversation_id,
+                    "executar_agora": payload.get("executar_agora"),
+                }
+            )
+            return code, {**res, "dispatched": not chat_res.get("requires_confirmation"), "chat": chat_res}
+
+        return 200, {
+            **res,
+            "requires_confirmation": safety["requires_confirmation"],
+            "confirmation_reason": safety["confirmation_reason"],
+            "dispatched": False,
+        }
+
+    def voice_command(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        text = str(payload.get("text") or payload.get("mensagem") or "").strip()
+        if not text:
+            return 400, {"ok": False, "erro": "Texto de comando de voz vazio."}
+        confirmar = bool(payload.get("confirmar", False))
+        auto_execute = bool(payload.get("auto_execute", True))
+        modelo = str(payload.get("modelo") or self.config.default_model or "auto")
+        conversation_id = str(payload.get("conversation_id") or "default")
+
+        safety = validar_risco_voz(text, confirmed=confirmar)
+        if safety.requires_confirmation and not confirmar:
+            return 200, {
+                "ok": True,
+                "text": safety.text,
+                "safety": safety.to_dict(),
+                "requires_confirmation": True,
+                "confirmation_reason": safety.confirmation_reason,
+                "dispatched": False,
+            }
+
+        if not auto_execute:
+            return 200, {
+                "ok": True,
+                "text": safety.text,
+                "safety": safety.to_dict(),
+                "requires_confirmation": False,
+                "dispatched": False,
+            }
+
+        code, chat_res = self.handle_chat(
+            {
+                "message": safety.text,
+                "modelo": modelo,
+                "confirmar": True if (confirmar or safety.confirmed_by_phrase) else False,
+                "conversation_id": conversation_id,
+                "executar_agora": payload.get("executar_agora"),
+            }
+        )
+        return code, {
+            "ok": code == 200,
+            "text": safety.text,
+            "safety": safety.to_dict(),
+            "requires_confirmation": bool(chat_res.get("requires_confirmation", False)),
+            "confirmation_reason": chat_res.get("confirmation_reason", ""),
+            "dispatched": not chat_res.get("requires_confirmation", False),
+            "chat": chat_res,
+        }
+
+    def voice_tts(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        text = str(payload.get("text") or "").strip()
+        voice = str(payload.get("voice") or "")
+        try:
+            return 200, self.voice.synthesize_speech(text, voice=voice)
+        except VoiceError as exc:
+            return 400, {"ok": False, "erro": str(exc)}
+
 
 # --------------------------------------------------------------------------- #
 # Aplicação FastAPI (runtime principal)
@@ -1185,6 +1387,85 @@ def create_app(
         code, data = svc.lock_screen_shield(body if isinstance(body, dict) else {})
         return JSONResponse(status_code=code, content=data)
 
+    # -- Streaming ao Vivo & Voz (Fase 6) -----------------------------------
+
+    @app.get("/api/stream/status", dependencies=[Depends(require_auth)])
+    async def api_stream_status():
+        return svc.stream_status()
+
+    @app.post("/api/stream/config", dependencies=[Depends(require_auth)])
+    async def api_stream_config(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        return svc.configure_stream(body)
+
+    @app.post("/api/stream/snapshot", dependencies=[Depends(require_auth)])
+    async def api_stream_snapshot(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.stream_snapshot(body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/stream/clip", dependencies=[Depends(require_auth)])
+    async def api_stream_clip(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.stream_clip(body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/stream/input", dependencies=[Depends(require_auth)])
+    async def api_stream_input(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        code, data = svc.handle_remote_input(body)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/stream/webrtc/offer", dependencies=[Depends(require_auth)])
+    async def api_stream_webrtc_offer(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict) or not body.get("sdp"):
+            return JSONResponse(status_code=400, content={"erro": "SDP ausente."})
+        res = await negotiate_webrtc_offer(
+            svc.streamer,
+            str(body["sdp"]),
+            str(body.get("type") or "offer"),
+        )
+        return JSONResponse(status_code=200 if res.get("ok") else 501, content=res)
+
+    @app.get("/api/voice/status", dependencies=[Depends(require_auth)])
+    async def api_voice_status():
+        return svc.voice_status()
+
+    @app.post("/api/voice/transcribe", dependencies=[Depends(require_auth)])
+    async def api_voice_transcribe(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        code, data = svc.voice_transcribe(body)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/voice/command", dependencies=[Depends(require_auth)])
+    async def api_voice_command(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        code, data = svc.voice_command(body)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/voice/tts", dependencies=[Depends(require_auth)])
+    async def api_voice_tts(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        code, data = svc.voice_tts(body)
+        return JSONResponse(status_code=code, content=data)
+
     # -- WebSocket /ws/events -----------------------------------------------
 
     @app.websocket("/ws/events")
@@ -1224,11 +1505,80 @@ def create_app(
         finally:
             svc.bus.unsubscribe_async(loop, q)
 
+    # -- WebSocket /ws/stream -----------------------------------------------
+
+    @app.websocket("/ws/stream")
+    async def ws_stream(websocket: WebSocket):
+        auth_hdr = websocket.headers.get("authorization", "")
+        query_tok = websocket.query_params.get("token", "")
+        client_ip = websocket.client.host if websocket.client else "local"
+        ok, _code, _err = svc.verify_auth(
+            authorization=auth_hdr,
+            query_token=query_tok,
+            client_ip=client_ip,
+        )
+        if not ok:
+            await websocket.close(code=4401)
+            return
+
+        await websocket.accept()
+        await websocket.send_json({"type": "stream_hello", "status": svc.stream_status()})
+
+        stop_evt = asyncio.Event()
+
+        async def _recv_commands():
+            try:
+                while not stop_evt.is_set():
+                    msg_text = await websocket.receive_text()
+                    try:
+                        msg = json.loads(msg_text)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(msg, dict):
+                        continue
+                    kind = str(msg.get("type") or "").lower()
+                    if kind == "config":
+                        st = svc.configure_stream(msg)
+                        await websocket.send_json({"type": "stream_status", "status": st})
+                    elif kind == "input":
+                        code, res = svc.handle_remote_input(msg)
+                        await websocket.send_json({"type": "input_ack", "code": code, **res})
+                    elif kind == "ping":
+                        await websocket.send_json({"type": "pong", "ts": time.time()})
+            except WebSocketDisconnect:
+                stop_evt.set()
+            except Exception:  # noqa: BLE001
+                stop_evt.set()
+
+        recv_task = asyncio.create_task(_recv_commands())
+        first_frame = True
+        try:
+            while not stop_evt.is_set():
+                interval = 1.0 / max(5, svc.streamer.fps)
+                t0 = time.monotonic()
+                frame_bytes, meta = await asyncio.to_thread(
+                    svc.streamer.capture_frame_if_changed,
+                    force=first_frame,
+                )
+                first_frame = False
+                if frame_bytes is not None:
+                    await websocket.send_json({"type": "frame_meta", **meta})
+                    await websocket.send_bytes(frame_bytes)
+                else:
+                    await websocket.send_json({"type": "frame_skip", **meta})
+                elapsed = time.monotonic() - t0
+                await asyncio.sleep(max(0.02, interval - elapsed))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            stop_evt.set()
+            recv_task.cancel()
+
     # -- Control UI Estáticos (dist/) ---------------------------------------
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        if full_path.startswith("api/") or full_path == "ws/events":
+        if full_path.startswith("api/") or full_path in {"ws/events", "ws/stream"}:
             return JSONResponse(status_code=404, content={"erro": "Rota não encontrada."})
         if dist_dir.is_dir():
             rel = full_path.lstrip("/") or "index.html"
@@ -1256,16 +1606,50 @@ def create_app(
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
-def _ws_encode_text(text: str) -> bytes:
-    payload = text.encode("utf-8")
+def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
     length = len(payload)
+    first_byte = 0x80 | (opcode & 0x0F)
     if length < 126:
-        header = struct.pack("!BB", 0x81, length)
+        header = struct.pack("!BB", first_byte, length)
     elif length < 65536:
-        header = struct.pack("!BBH", 0x81, 126, length)
+        header = struct.pack("!BBH", first_byte, 126, length)
     else:
-        header = struct.pack("!BBQ", 0x81, 127, length)
+        header = struct.pack("!BBQ", first_byte, 127, length)
     return header + payload
+
+
+def _ws_encode_text(text: str) -> bytes:
+    return _ws_encode_frame(0x1, text.encode("utf-8"))
+
+
+def _ws_encode_binary(data: bytes) -> bytes:
+    return _ws_encode_frame(0x2, data)
+
+
+def _ws_read_client_frame(conn: socket.socket) -> tuple[int, bytes] | None:
+    """Lê um frame RFC 6455 enviado pelo cliente (com unmask)."""
+    def _recv_exact(n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError("WS EOF")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    hdr = _recv_exact(2)
+    opcode = hdr[0] & 0x0F
+    masked = bool(hdr[1] & 0x80)
+    length = hdr[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", _recv_exact(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", _recv_exact(8))[0]
+    mask = _recv_exact(4) if masked else b""
+    payload = _recv_exact(length) if length > 0 else b""
+    if masked and mask:
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return opcode, payload
 
 
 class FallbackControlHandler(BaseHTTPRequestHandler):
@@ -1319,7 +1703,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _read_json_body(self) -> tuple[bool, Any]:
+    def _read_json_body(self, max_bytes: int = MAX_CORPO) -> tuple[bool, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -1327,8 +1711,8 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         if length <= 0:
             self._send_json(400, {"erro": "corpo vazio"})
             return False, None
-        if length > MAX_CORPO:
-            self._send_json(413, {"erro": f"corpo maior que {MAX_CORPO} bytes"})
+        if length > max_bytes:
+            self._send_json(413, {"erro": f"corpo maior que {max_bytes} bytes"})
             return False, None
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         try:
@@ -1412,6 +1796,98 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self.service.bus.unsubscribe(_on_ev)
             self.close_connection = True
 
+    def _handle_stream_websocket(self, query: dict[str, list[str]]) -> None:
+        ws_key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not ws_key:
+            self._send_json(400, {"erro": "Sec-WebSocket-Key ausente"})
+            return
+        q_tok = (query.get("token") or [""])[0]
+        ok, code, err = self.service.verify_auth(
+            authorization=self.headers.get("Authorization") or "",
+            query_token=q_tok,
+            client_ip=self._client_ip(),
+        )
+        if not ok:
+            self._send_json(code, {"erro": err})
+            return
+
+        accept = base64.b64encode(
+            hashlib.sha1((ws_key.strip() + _WS_MAGIC).encode("ascii")).digest()
+        ).decode("ascii")
+        resp_hdr = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode("ascii")
+        self.connection.sendall(resp_hdr)
+        self.connection.settimeout(1.0)
+
+        try:
+            import select
+
+            self.connection.sendall(
+                _ws_encode_text(json.dumps({"type": "stream_hello", "status": self.service.stream_status()}, ensure_ascii=False))
+            )
+            first_frame = True
+            while True:
+                interval = 1.0 / max(5, self.service.streamer.fps)
+                t0 = time.monotonic()
+
+                # Processa eventuais mensagens de controle/config do cliente
+                try:
+                    while True:
+                        rlist, _, _ = select.select([self.connection], [], [], 0)
+                        if not rlist:
+                            break
+                        frame_in = _ws_read_client_frame(self.connection)
+                        if frame_in is None:
+                            return
+                        op, payload = frame_in
+                        if op == 0x8:  # close
+                            return
+                        if op == 0x1:
+                            try:
+                                msg = json.loads(payload.decode("utf-8", errors="replace"))
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(msg, dict):
+                                kind = str(msg.get("type") or "").lower()
+                                if kind == "config":
+                                    st = self.service.configure_stream(msg)
+                                    self.connection.sendall(
+                                        _ws_encode_text(json.dumps({"type": "stream_status", "status": st}, ensure_ascii=False))
+                                    )
+                                elif kind == "input":
+                                    code_in, res_in = self.service.handle_remote_input(msg)
+                                    self.connection.sendall(
+                                        _ws_encode_text(json.dumps({"type": "input_ack", "code": code_in, **res_in}, ensure_ascii=False))
+                                    )
+                                elif kind == "ping":
+                                    self.connection.sendall(_ws_encode_text(json.dumps({"type": "pong", "ts": time.time()})))
+                except (EOFError, OSError):
+                    break
+
+                frame_bytes, meta = self.service.streamer.capture_frame_if_changed(force=first_frame)
+                first_frame = False
+                if frame_bytes is not None:
+                    self.connection.sendall(
+                        _ws_encode_text(json.dumps({"type": "frame_meta", **meta}, ensure_ascii=False))
+                    )
+                    self.connection.sendall(_ws_encode_binary(frame_bytes))
+                else:
+                    self.connection.sendall(
+                        _ws_encode_text(json.dumps({"type": "frame_skip", **meta}, ensure_ascii=False))
+                    )
+
+                elapsed = time.monotonic() - t0
+                rest = max(0.02, interval - elapsed)
+                time.sleep(rest)
+        except (OSError, BrokenPipeError, EOFError):
+            pass
+        finally:
+            self.close_connection = True
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
@@ -1420,6 +1896,10 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
 
         if path == "/ws/events" and (self.headers.get("Upgrade") or "").lower() == "websocket":
             self._handle_websocket(query)
+            return
+
+        if path == "/ws/stream" and (self.headers.get("Upgrade") or "").lower() == "websocket":
+            self._handle_stream_websocket(query)
             return
 
         if path in {"/health", "/api/health"}:
@@ -1494,6 +1974,12 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/screen-shield":
                 self._send_json(200, {"shield": self.service.screen_shield_state()})
+                return
+            if path == "/api/stream/status":
+                self._send_json(200, self.service.stream_status())
+                return
+            if path == "/api/voice/status":
+                self._send_json(200, self.service.voice_status())
                 return
             self._send_json(404, {"erro": "Rota não encontrada."})
             return
@@ -1596,6 +2082,86 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
                 if isinstance(parsed_json, dict):
                     payload = parsed_json
             code, data = self.service.lock_screen_shield(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/stream/config":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            self._send_json(200, self.service.configure_stream(payload))
+            return
+
+        if path == "/api/stream/snapshot":
+            payload = {}
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.stream_snapshot(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/stream/clip":
+            payload = {}
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.stream_clip(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/stream/input":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            code, data = self.service.handle_remote_input(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/stream/webrtc/offer":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict) or not payload.get("sdp"):
+                if ok_body:
+                    self._send_json(400, {"erro": "SDP ausente."})
+                return
+            self._send_json(
+                501,
+                {
+                    "ok": False,
+                    "webrtc": False,
+                    "fallback": "/ws/stream",
+                    "reason": "WebRTC requer servidor ASGI (FastAPI+Uvicorn+aiortc); usando /ws/stream.",
+                },
+            )
+            return
+
+        if path == "/api/voice/transcribe":
+            ok_body, payload = self._read_json_body(max_bytes=20 * 1024 * 1024)
+            if not ok_body or not isinstance(payload, dict):
+                return
+            code, data = self.service.voice_transcribe(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/voice/command":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            code, data = self.service.voice_command(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/voice/tts":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            code, data = self.service.voice_tts(payload)
             self._send_json(code, data)
             return
 

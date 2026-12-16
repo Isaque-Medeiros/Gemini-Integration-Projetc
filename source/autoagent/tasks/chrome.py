@@ -274,19 +274,40 @@ def abrir_contexto(
 
     chrome = config.chrome_path if Path(config.chrome_path).exists() else None
     args = list(_ARGS_BASE) + list(args_extra or [])
+    pref_channel = (getattr(config, "browser_channel", "auto") or "auto").strip().lower()
 
-    def _abrir():
-        return playwright.chromium.launch_persistent_context(
-            user_data_dir=str(perfil),
-            executable_path=chrome,
-            headless=headless,
-            args=args,
-            viewport=viewport or {"width": 1366, "height": 900},
-            locale=locale,
-        )
+    def _abrir(channel_name: str | None = None, exec_path: str | None = chrome):
+        kwargs = {
+            "user_data_dir": str(perfil),
+            "headless": headless,
+            "args": args,
+            "viewport": viewport or {"width": 1366, "height": 900},
+            "locale": locale,
+        }
+        if exec_path:
+            kwargs["executable_path"] = exec_path
+        elif channel_name:
+            kwargs["channel"] = channel_name
+        return playwright.chromium.launch_persistent_context(**kwargs)
+
+    def _abrir_com_canal():
+        if chrome and pref_channel in {"auto", ""}:
+            return _abrir(exec_path=chrome)
+        if pref_channel in {"msedge", "chrome"}:
+            return _abrir(channel_name=pref_channel, exec_path=None)
+        if pref_channel == "bundled":
+            return _abrir(exec_path=None)
+        # Modo auto sem Chrome no caminho padrão: prioriza Edge/Chrome do Windows antes de Chromium embutido
+        for ch in ("msedge", "chrome", None):
+            try:
+                return _abrir(channel_name=ch, exec_path=None)
+            except PlaywrightError:
+                if ch is None:
+                    raise
+        return _abrir(exec_path=None)
 
     try:
-        return _abrir()
+        return _abrir_com_canal()
     except PlaywrightError as exc:
         texto = str(exc)
         conflito = "ProcessSingleton" in texto or "already in use" in texto.lower() or "user data directory is already in use" in texto.lower()
@@ -301,7 +322,7 @@ def abrir_contexto(
         log.warning("Perfil ocupado; encerrando Chrome e tentando novamente.")
         encerrar_chrome(perfil=perfil)
         try:
-            return _abrir()
+            return _abrir_com_canal()
         except PlaywrightError as exc2:
             raise ChromeError(
                 f"Perfil continua bloqueado após encerrar o Chrome: {exc2}"

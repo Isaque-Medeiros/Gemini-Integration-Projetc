@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <!-- Substitua Publisher pelo Subject exato do certificado da Microsoft Store / Azure Trusted Signing -->
+  <Identity
+    Name="IsaqueDeMedeirosPinto.Climo"
+    Publisher="CN=Isaque de Medeiros Pinto, O=Isaque de Medeiros Pinto, C=BR"
+    Version="3.3.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Climo — Auto Agent Desktop</DisplayName>
+    <PublisherDisplayName>Isaque de Medeiros Pinto (CNPJ 69.410.752/0001-27)</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="pt-BR" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="ClimoApp"
+      Executable="climo-engine\climo-engine.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Climo"
+        Description="Agente autônomo desktop para navegador, aplicativos locais e geração de relatórios por linguagem natural e voz."
+        BackgroundColor="#0A5CFF"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png"
+          ShortName="Climo" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <!--
+    Justificativa runFullTrust (obrigatória no Partner Center):
+    O Climo executa automação local autorizada pelo usuário (controle de GUI,
+    PowerShell/terminal sob consentimento explícito e leitura de arquivos em caminhos
+    escolhidos pelo usuário), mantendo dados graváveis em %LOCALAPPDATA% e segredos
+    protegidos no Windows Credential Manager (keyring).
+  -->
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

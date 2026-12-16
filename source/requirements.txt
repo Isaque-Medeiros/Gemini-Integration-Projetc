@@ -56,3 +56,15 @@ six>=1.16.0
 
 # --- UI Automation do Windows ---
 pywinauto>=0.6.9
+
+# --- Streaming ao Vivo e Voz (Fase 6, opcionais com fallback nativo) ---
+# dxcam>=0.0.5         # captura DXGI Desktop Duplication no Windows (fallback: mss)
+# aiortc>=1.9.0        # WebRTC de vídeo (fallback: WebSocket /ws/stream)
+# faster-whisper>=1.0  # STT local privado (fallback: Web Speech API / cloud)
+# edge-tts>=6.1.0      # TTS neural opcional (fallback: Web Speech Synthesis)
+
+# --- Casca Desktop Nativa & Empacotamento (Fase 7) ---
+# pystray>=0.19.5      # ícone na Bandeja do Sistema (System Tray)
+# pywebview>=5.0.0     # janela desktop nativa WebView2
+# pyinstaller>=6.0.0   # freeze autocontido (climo-engine.exe)
+

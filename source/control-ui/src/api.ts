@@ -6,6 +6,10 @@ import type {
   ModelsStatus,
   ShieldState,
   SkillItem,
+  StreamStatus,
+  VoiceCommandResponse,
+  VoiceStatus,
+  VoiceTtsResponse,
 } from './types'
 
 const TOKEN_STORAGE_KEY = 'climo_control_token'
@@ -153,4 +157,102 @@ export const controlApi = {
       token,
       { method: 'POST', body: JSON.stringify({ pin, motivo }) },
     ),
+
+  // -- Streaming ao Vivo & Controle Remoto (Fase 6) -----------------------
+
+  getStreamStatus: (token: string) =>
+    requestJson<StreamStatus>('/api/stream/status', token),
+
+  configureStream: (
+    token: string,
+    payload: Partial<{
+      monitor_index: number
+      fps: number
+      scale: number
+      quality: number
+      image_format: 'jpeg' | 'webp'
+      remote_control_enabled: boolean
+    }>,
+  ) =>
+    requestJson<StreamStatus>('/api/stream/config', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  streamSnapshot: (token: string, monitor_index?: number) =>
+    requestJson<{ ok: boolean; media: MediaArtifact }>('/api/stream/snapshot', token, {
+      method: 'POST',
+      body: JSON.stringify(monitor_index !== undefined ? { monitor_index } : {}),
+    }),
+
+  streamClip: (token: string, payload?: { duration_s?: number; monitor_index?: number }) =>
+    requestJson<{ ok: boolean; media: MediaArtifact }>('/api/stream/clip', token, {
+      method: 'POST',
+      body: JSON.stringify(payload || { duration_s: 5 }),
+    }),
+
+  sendStreamInput: (
+    token: string,
+    payload: {
+      action: string
+      nx?: number
+      ny?: number
+      button?: string
+      delta_y?: number
+      text?: string
+      key?: string
+      keys?: string[]
+      monitor_index?: number
+    },
+  ) =>
+    requestJson<{ ok: boolean; action?: string; x?: number; y?: number }>(
+      '/api/stream/input',
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  // -- Pipeline de Voz STT/TTS (Fase 6) ---------------------------------
+
+  getVoiceStatus: (token: string) =>
+    requestJson<VoiceStatus>('/api/voice/status', token),
+
+  voiceTranscribe: (
+    token: string,
+    payload: {
+      audio_base64: string
+      mime_type?: string
+      language?: string
+      confirmar?: boolean
+      auto_execute?: boolean
+      modelo?: string
+    },
+  ) =>
+    requestJson<VoiceCommandResponse>('/api/voice/transcribe', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  voiceCommand: (
+    token: string,
+    payload: {
+      text: string
+      confirmar?: boolean
+      auto_execute?: boolean
+      modelo?: string
+    },
+  ) =>
+    requestJson<VoiceCommandResponse>('/api/voice/command', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  voiceTts: (token: string, payload: { text: string; voice?: string }) =>
+    requestJson<VoiceTtsResponse>('/api/voice/tts', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
+

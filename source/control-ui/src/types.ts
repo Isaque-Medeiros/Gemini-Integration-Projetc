@@ -1,4 +1,4 @@
-export type ViewKey = 'chat' | 'timeline' | 'media' | 'security'
+export type ViewKey = 'chat' | 'live' | 'timeline' | 'media' | 'security'
 
 export interface MediaArtifact {
   name: string
@@ -125,3 +125,118 @@ export interface BusEvent {
   events?: BusEvent[]
   shield?: ShieldState
 }
+
+export interface MonitorOption {
+  index: number
+  label: string
+  left: number
+  top: number
+  width: number
+  height: number
+  scale: number
+  is_primary: boolean
+}
+
+export interface SomTelemetryBox {
+  id?: number | string
+  label?: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface StreamTelemetry {
+  cursor_x: number | null
+  cursor_y: number | null
+  active_task_id: string
+  active_step: string
+  active_action: string
+  som_boxes: SomTelemetryBox[]
+  updated_at: number
+}
+
+export interface StreamStatus {
+  monitor_index: number
+  fps: number
+  scale: number
+  quality: number
+  image_format: 'jpeg' | 'webp'
+  remote_control_enabled: boolean
+  backend: string
+  dxcam_available: boolean
+  webrtc_available: boolean
+  frames_captured: number
+  frames_sent: number
+  frames_skipped: number
+  last_capture_ms: number
+  last_dimensions: { width: number; height: number }
+  monitors: MonitorOption[]
+  telemetry: StreamTelemetry
+}
+
+export interface StreamFrameMeta {
+  type?: string
+  skipped?: boolean
+  monitor_index?: number
+  width?: number
+  height?: number
+  format?: string
+  size_bytes?: number
+  capture_ms?: number
+  frames_captured?: number
+  frames_sent?: number
+  frames_skipped?: number
+  telemetry?: StreamTelemetry
+}
+
+export interface VoiceStatus {
+  stt_backend: string
+  stt_model: string
+  language: string
+  faster_whisper_available: boolean
+  cloud_stt_available: boolean
+  browser_web_speech_supported: boolean
+  tts_voice: string
+  edge_tts_available: boolean
+  safety_lock_enabled: boolean
+}
+
+export interface VoiceSafety {
+  text: string
+  risk_level: 'safe' | 'high' | 'critical'
+  requires_confirmation: boolean
+  confirmation_reason: string
+  confirmed_by_phrase: boolean
+  safe_to_auto_execute: boolean
+}
+
+export interface VoiceCommandResponse {
+  ok: boolean
+  text: string
+  backend?: string
+  safety: VoiceSafety
+  requires_confirmation?: boolean
+  confirmation_reason?: string
+  dispatched?: boolean
+  chat?: {
+    ok?: boolean
+    requires_confirmation?: boolean
+    confirmation_reason?: string
+    task_id?: string
+    plan?: string
+    order?: Record<string, unknown>
+    message?: ChatMessage
+  }
+}
+
+export interface VoiceTtsResponse {
+  ok: boolean
+  backend: string
+  voice: string
+  mime_type: string
+  audio_base64: string
+  fallback_browser_tts: boolean
+  text: string
+}
+

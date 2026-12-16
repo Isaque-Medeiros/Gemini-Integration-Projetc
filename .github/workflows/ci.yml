@@ -1,0 +1,54 @@
+name: Climo CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  control-ui-and-site:
+    name: Build Control UI & Landing Site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Landing Site check
+        run: npm ci && npm run build
+      - name: Build Control UI (React + Vite)
+        working-directory: source/control-ui
+        run: npm ci && npm run build && npm audit --audit-level=high || true
+
+  python-tests-windows:
+    name: Python Tests & MSIX Asset Check (Windows)
+    needs: control-ui-and-site
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        working-directory: source
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest ruff pip-audit pyinstaller pystray pywebview
+      - name: Lint (ruff)
+        working-directory: source
+        run: ruff check autoagent control_server.py desktop_app.py tests
+      - name: Build Control UI before pytest
+        working-directory: source/control-ui
+        run: |
+          npm ci
+          npm run build
+      - name: Run full pytest suite
+        working-directory: source
+        run: pytest -q
+      - name: Generate MSIX Store assets check
+        run: python source/msix/generate_assets.py
+      - name: Dependency vulnerability check
+        working-directory: source
+        run: pip-audit -r requirements.txt || true

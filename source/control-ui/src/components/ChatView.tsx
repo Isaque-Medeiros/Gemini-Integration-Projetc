@@ -4,12 +4,41 @@ import {
   ArrowUp,
   CheckCircle2,
   Cpu,
+  Mic,
+  MicOff,
   Square,
   Terminal,
+  Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react'
-import { mediaUrlWithToken } from '../api'
-import type { ChatMessage, ClimoTask, MediaArtifact } from '../types'
+import { controlApi, mediaUrlWithToken } from '../api'
+import type { ChatMessage, ClimoTask, MediaArtifact, VoiceSafety } from '../types'
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean
+  0: SpeechRecognitionAlternativeLike
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number
+  results: ArrayLike<SpeechRecognitionResultLike>
+}
+
+interface SpeechRecognitionInstance {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null
+  onerror: ((ev: { error?: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
 
 interface ChatViewProps {
   token: string
@@ -23,6 +52,7 @@ interface ChatViewProps {
   onConfirmOrder: (order: Record<string, unknown>) => Promise<void>
   onCancelTask: (taskId: string) => Promise<void>
   onOpenMedia: (item: MediaArtifact) => void
+  onRefreshChat?: () => Promise<void>
 }
 
 const SUGGESTIONS = [
@@ -51,14 +81,222 @@ export function ChatView({
   onConfirmOrder,
   onCancelTask,
   onOpenMedia,
+  onRefreshChat,
 }: ChatViewProps) {
   const [input, setInput] = useState('')
   const [dismissedConfirms, setDismissedConfirms] = useState<Record<string, boolean>>({})
+  const [listening, setListening] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const [handsFree, setHandsFree] = useState(false)
+  const [ttsEnabled, setTtsEnabled] = useState(false)
+  const [voiceError, setVoiceError] = useState('')
+  const [pendingVoiceConfirm, setPendingVoiceConfirm] = useState<{
+    text: string
+    safety: VoiceSafety
+  } | null>(null)
+
   const endRef = useRef<HTMLDivElement>(null)
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
+  const lastSpokenMsgIdRef = useRef<string>('')
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length])
+
+  const speakShortText = async (textToSpeak: string) => {
+    const clean = textToSpeak.trim()
+    if (!clean) return
+    try {
+      const res = await controlApi.voiceTts(token, { text: clean })
+      if (!res.fallback_browser_tts && res.audio_base64) {
+        const audio = new Audio(`data:${res.mime_type || 'audio/mpeg'};base64,${res.audio_base64}`)
+        await audio.play().catch(() => {})
+        return
+      }
+    } catch {
+      // cai para Web Speech Synthesis no navegador
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+      const utt = new SpeechSynthesisUtterance(clean.slice(0, 320))
+      utt.lang = 'pt-BR'
+      window.speechSynthesis.speak(utt)
+    }
+  }
+
+  // Reproduz resposta curta do assistente quando TTS está ativo
+  useEffect(() => {
+    if (!ttsEnabled || messages.length === 0) return
+    const last = messages[messages.length - 1]
+    if (last.role !== 'assistant' || last.id === lastSpokenMsgIdRef.current) return
+    lastSpokenMsgIdRef.current = last.id
+    void speakShortText(last.text)
+  }, [messages, ttsEnabled]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleFinalTranscript = async (transcript: string, confirmed = false) => {
+    const clean = transcript.trim()
+    if (!clean) return
+    setVoiceError('')
+
+    if (!handsFree && !confirmed) {
+      setInput((prev) => (prev ? `${prev.trim()} ${clean}` : clean))
+      return
+    }
+
+    try {
+      const res = await controlApi.voiceCommand(token, {
+        text: clean,
+        confirmar: confirmed,
+        auto_execute: true,
+        modelo: selectedModel,
+      })
+      if (res.requires_confirmation && !confirmed) {
+        setPendingVoiceConfirm({
+          text: res.text || clean,
+          safety: res.safety,
+        })
+        if (ttsEnabled) {
+          void speakShortText(`Preciso de confirmação antes de executar: ${res.confirmation_reason || res.safety.confirmation_reason}`)
+        }
+        return
+      }
+      setPendingVoiceConfirm(null)
+      setInput('')
+      if (onRefreshChat) {
+        await onRefreshChat()
+      }
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Erro ao processar comando de voz.')
+    }
+  }
+
+  const stopVoiceCapture = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop()
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop()
+    }
+    setListening(false)
+  }
+
+  const startFallbackRecorder = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceError('Navegador sem suporte a gravação de microfone ou Web Speech API.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      audioChunksRef.current = []
+      mediaRecorderRef.current = recorder
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data)
+      }
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        if (blob.size === 0) return
+        setTranscribing(true)
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onloadend = () => resolve(String(reader.result || ''))
+            reader.onerror = () => reject(new Error('Falha ao ler áudio gravado.'))
+            reader.readAsDataURL(blob)
+          })
+          const res = await controlApi.voiceTranscribe(token, {
+            audio_base64: base64,
+            mime_type: blob.type || 'audio/webm',
+            auto_execute: false,
+            modelo: selectedModel,
+          })
+          if (res.text) {
+            await handleFinalTranscript(res.text)
+          }
+        } catch (err) {
+          setVoiceError(err instanceof Error ? err.message : 'Falha ao transcrever áudio no backend.')
+        } finally {
+          setTranscribing(false)
+        }
+      }
+
+      recorder.start()
+      setListening(true)
+      setVoiceError('')
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Permissão de microfone negada.')
+    }
+  }
+
+  const toggleVoiceCapture = () => {
+    if (listening) {
+      stopVoiceCapture()
+      return
+    }
+    setVoiceError('')
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance
+    }
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition
+    if (SpeechRec) {
+      const rec = new SpeechRec()
+      rec.lang = 'pt-BR'
+      rec.continuous = false
+      rec.interimResults = true
+      let finalText = ''
+
+      rec.onresult = (ev) => {
+        let interim = ''
+        for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+          const item = ev.results[i]
+          const chunk = item[0]?.transcript || ''
+          if (item.isFinal) {
+            finalText += `${chunk} `
+          } else {
+            interim += chunk
+          }
+        }
+        const combined = `${finalText}${interim}`.trim()
+        if (combined) setInput(combined)
+      }
+
+      rec.onerror = (ev) => {
+        setListening(false)
+        if (ev.error === 'not-allowed') {
+          setVoiceError('Permissão de microfone negada pelo navegador.')
+        } else if (ev.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
+          // Tenta fallback de gravação para o backend caso Web Speech falhe (ex. offline/rede)
+          void startFallbackRecorder()
+        }
+      }
+
+      rec.onend = () => {
+        setListening(false)
+        recognitionRef.current = null
+        if (finalText.trim()) {
+          void handleFinalTranscript(finalText.trim())
+        }
+      }
+
+      recognitionRef.current = rec
+      rec.start()
+      setListening(true)
+      return
+    }
+
+    void startFallbackRecorder()
+  }
 
   const submitText = async (e: FormEvent) => {
     e.preventDefault()
@@ -75,10 +313,37 @@ export function ChatView({
         <div>
           <h2 className="text-base font-bold text-[#0B1B33]">Chat Jarvis Unificado</h2>
           <p className="text-xs text-[#5A6B85]">
-            Descreva o que deseja em português; o Climo planeja, escolhe o motor e devolve prints e vídeos aqui.
+            Descreva ou fale o que deseja em português; o Climo planeja, escolhe o motor e devolve prints e vídeos aqui.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setHandsFree((h) => !h)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+              handsFree
+                ? 'bg-[#0A5CFF] border-[#0A5CFF] text-white'
+                : 'bg-white border-[#DCE8FF] text-[#5A6B85] hover:text-[#0B1B33]'
+            }`}
+            title="Quando ativo, comandos falados seguros são enviados automaticamente após pausar a fala."
+          >
+            Hands-Free {handsFree ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTtsEnabled((t) => !t)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              ttsEnabled
+                ? 'bg-[#EEF4FF] border-[#0A5CFF] text-[#0047E0]'
+                : 'bg-white border-[#DCE8FF] text-[#5A6B85] hover:text-[#0B1B33]'
+            }`}
+            title="Ativar síntese de voz (TTS) para respostas curtas"
+          >
+            {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            Voz TTS
+          </button>
+
           <label htmlFor="chat-model-select" className="text-xs font-medium text-[#5A6B85]">
             Modelo:
           </label>
@@ -370,11 +635,84 @@ export function ChatView({
         <div ref={endRef} />
       </div>
 
-      {/* Caixa de envio */}
+      {/* Aviso de confirmação de segurança por voz */}
+      {pendingVoiceConfirm && (
+        <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-semibold">
+                Trava de segurança por voz ({pendingVoiceConfirm.safety.risk_level.toUpperCase()})
+              </div>
+              <div className="text-[#78350F]">{pendingVoiceConfirm.safety.confirmation_reason}</div>
+              <div className="mt-1 font-mono text-[11px] text-[#0B1B33] truncate">
+                “{pendingVoiceConfirm.text}”
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleFinalTranscript(pendingVoiceConfirm.text, true)}
+              className="px-3 py-1.5 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-white font-semibold cursor-pointer"
+            >
+              Confirmar e Executar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInput(pendingVoiceConfirm.text)
+                setPendingVoiceConfirm(null)
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#78350F] font-medium cursor-pointer"
+            >
+              Editar / Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback de gravação / transcrição / erro de voz */}
+      {(listening || transcribing || voiceError) && (
+        <div className="px-4 py-1.5 border-t border-[#E4EAF3] bg-[#EEF4FF]/60 flex items-center justify-between text-xs">
+          {listening ? (
+            <div className="flex items-center gap-2 text-[#0047E0] font-medium">
+              <span className="inline-flex items-end gap-0.5 h-3.5" aria-hidden="true">
+                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-2" />
+                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-3.5" />
+                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-2.5" />
+                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-3" />
+              </span>
+              Ouvindo comando de voz em português... clique no microfone para parar.
+            </div>
+          ) : transcribing ? (
+            <span className="text-[#0047E0] font-medium">Transcrevendo áudio no servidor...</span>
+          ) : (
+            <span className="text-[#DC2626]">{voiceError}</span>
+          )}
+        </div>
+      )}
+
+      {/* Caixa de envio + Microfone */}
       <form
         onSubmit={submitText}
         className="p-4 border-t border-[#E4EAF3] bg-[#F8FAFF] flex items-end gap-2.5"
       >
+        <button
+          type="button"
+          onClick={toggleVoiceCapture}
+          disabled={transcribing}
+          aria-label={listening ? 'Parar comando de voz' : 'Falar comando de voz'}
+          title={listening ? 'Parar gravação' : 'Falar comando (STT)'}
+          className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 border transition-colors cursor-pointer disabled:opacity-50 ${
+            listening
+              ? 'bg-[#DC2626] border-[#DC2626] text-white'
+              : 'bg-white border-[#DCE8FF] text-[#0A5CFF] hover:bg-[#EEF4FF]'
+          }`}
+        >
+          {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+        </button>
+
         <textarea
           rows={2}
           value={input}
@@ -385,7 +723,7 @@ export function ChatView({
               void submitText(e)
             }
           }}
-          placeholder="Descreva a tarefa para o Climo executar no seu PC..."
+          placeholder="Descreva ou fale a tarefa para o Climo executar no seu PC..."
           className="flex-1 resize-none bg-white border border-[#DCE8FF] rounded-xl px-3.5 py-2.5 text-sm text-[#0B1B33] focus:outline-none focus:border-[#0A5CFF] focus:ring-2 focus:ring-[#0A5CFF]/20"
         />
         <button
@@ -400,3 +738,4 @@ export function ChatView({
     </div>
   )
 }
+
