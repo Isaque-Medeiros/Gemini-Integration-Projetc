@@ -48,10 +48,11 @@ New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 $arquivos = @(
     "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
+    "control_server.py", "desktop_app.py",
     "requirements.txt", "pyproject.toml", "README.md",
     "models_config.py", "skills_rapidas.py", ".env.example"
 )
-$pastas = @("autoagent", "exemplos", "docs", "installer")
+$pastas = @("autoagent", "exemplos", "docs", "installer", "msix")
 
 foreach ($arquivo in $arquivos) {
     $origem = Join-Path $raiz $arquivo
@@ -62,6 +63,14 @@ foreach ($pasta in $pastas) {
     $origem = Join-Path $raiz $pasta
     if (Test-Path $origem) { Copy-Item $origem -Destination $dist -Recurse -Force }
     else { Write-Host "  [aviso] ausente: $pasta" -ForegroundColor Yellow }
+}
+$uiDist = Join-Path $raiz "control-ui\dist"
+if (Test-Path $uiDist) {
+    $uiDest = Join-Path $dist "control-ui\dist"
+    New-Item -ItemType Directory -Path $uiDest -Force | Out-Null
+    Copy-Item (Join-Path $uiDist "*") -Destination $uiDest -Recurse -Force
+} else {
+    Write-Host "  [aviso] ausente: control-ui\dist" -ForegroundColor Yellow
 }
 
 Get-ChildItem -Path $dist -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |

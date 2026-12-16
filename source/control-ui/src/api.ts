@@ -4,6 +4,7 @@ import type {
   ControlSettings,
   MediaArtifact,
   ModelsStatus,
+  SettingsUpdatePayload,
   ShieldState,
   SkillItem,
   StreamStatus,
@@ -13,6 +14,50 @@ import type {
 } from './types'
 
 const TOKEN_STORAGE_KEY = 'climo_control_token'
+const SERVER_URL_STORAGE_KEY = 'climo_server_url'
+
+export function normalizeServerUrl(raw: string): string {
+  const clean = raw.trim().replace(/\/+$/, '')
+  if (!clean) return ''
+  try {
+    const parsed = new URL(clean)
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return clean
+  }
+}
+
+export function getSavedServerUrl(): string {
+  try {
+    return normalizeServerUrl(localStorage.getItem(SERVER_URL_STORAGE_KEY) || '')
+  } catch {
+    return ''
+  }
+}
+
+export function saveServerUrl(url: string): void {
+  try {
+    const norm = normalizeServerUrl(url)
+    if (norm) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, norm)
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY)
+    }
+  } catch {
+    // ignore storage blocks
+  }
+}
+
+export function getWsUrl(path: string, token: string): string {
+  const base = getSavedServerUrl()
+  if (base) {
+    const parsed = new URL(base)
+    const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${wsProto}//${parsed.host}${path}?token=${encodeURIComponent(token)}`
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${path}?token=${encodeURIComponent(token)}`
+}
 
 export function getSavedToken(): string {
   try {
@@ -36,9 +81,11 @@ export function saveToken(token: string): void {
 
 export function mediaUrlWithToken(url: string, token: string): string {
   if (!url) return ''
-  if (!token) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}token=${encodeURIComponent(token)}`
+  const base = getSavedServerUrl()
+  const full = url.startsWith('http://') || url.startsWith('https://') ? url : `${base}${url}`
+  if (!token) return full
+  const sep = full.includes('?') ? '&' : '?'
+  return `${full}${sep}token=${encodeURIComponent(token)}`
 }
 
 export class ApiError extends Error {
@@ -61,7 +108,9 @@ async function requestJson<T>(
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const resp = await fetch(path, { ...init, headers })
+  const base = getSavedServerUrl()
+  const url = `${base}${path}`
+  const resp = await fetch(url, { ...init, headers })
   const data = await resp.json().catch(() => ({}))
   if (!resp.ok) {
     const msg =
@@ -132,10 +181,7 @@ export const controlApi = {
   getSettings: (token: string) =>
     requestJson<ControlSettings>('/api/settings', token),
 
-  updateSettings: (
-    token: string,
-    payload: Partial<Pick<ControlSettings, 'seguranca_restrita' | 'default_model' | 'token_economy_modo'>>,
-  ) =>
+  updateSettings: (token: string, payload: SettingsUpdatePayload) =>
     requestJson<ControlSettings>('/api/settings', token, {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -23,7 +23,7 @@
     window.addEventListener("scroll", updateHeader, { passive: true });
   }
 
-  /* Mobile navigation ------------------------------------------------------- */
+  /* Mobile navigation ------------------------------------------------------ */
 
   var navToggle = document.querySelector(".menu-toggle");
   var nav = document.getElementById("site-nav");
@@ -65,7 +65,37 @@
     });
   }
 
-  /* Reveal on scroll -------------------------------------------------------- */
+  /* Showcase tabs ---------------------------------------------------------- */
+
+  var tabs = document.querySelectorAll(".showcase-tab");
+  var panels = document.querySelectorAll(".showcase-copy");
+  var showcaseImg = document.getElementById("showcase-img");
+
+  if (tabs.length && showcaseImg) {
+    tabs.forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var key = tab.getAttribute("data-tab");
+        if (!key) return;
+
+        tabs.forEach(function (item) {
+          var active = item === tab;
+          item.classList.toggle("is-active", active);
+          item.setAttribute("aria-selected", active ? "true" : "false");
+        });
+
+        panels.forEach(function (panel) {
+          var match = panel.getAttribute("data-panel") === key;
+          panel.classList.toggle("is-active", match);
+          panel.hidden = !match;
+        });
+
+        var nextSrc = showcaseImg.getAttribute("data-src-" + key);
+        if (nextSrc) showcaseImg.setAttribute("src", nextSrc);
+      });
+    });
+  }
+
+  /* Reveal on scroll ------------------------------------------------------- */
 
   var revealElements = document.querySelectorAll(".reveal");
 
@@ -92,7 +122,7 @@
     }
   }
 
-  /* Stat counters ----------------------------------------------------------- */
+  /* Stat counters ---------------------------------------------------------- */
 
   var counters = document.querySelectorAll("[data-count]");
 
@@ -100,7 +130,7 @@
     var animateCounter = function (element) {
       var target = Number(element.getAttribute("data-count"));
       if (!Number.isFinite(target)) return;
-      var duration = 900;
+      var duration = 800;
       var startedAt = null;
 
       var tick = function (now) {
@@ -131,7 +161,7 @@
     });
   }
 
-  /* Hero demo --------------------------------------------------------------- */
+  /* Hero live step replay -------------------------------------------------- */
 
   var demo = document.querySelector("[data-demo]");
 
@@ -142,8 +172,8 @@
     var demoCount = demo.querySelector("[data-demo-count]");
     var demoTime = demo.querySelector("[data-demo-time]");
     var totalSteps = steps.length;
-    var statusByStep = ["planejando", "executando", "executando", "finalizando"];
-    var stepDurations = [1400, 1600, 1900, 1600];
+    var statusByStep = ["planejando", "executando", "transmitindo", "finalizando"];
+    var stepDurations = [1300, 1500, 1700, 1500];
 
     var wait = function (ms) {
       return new Promise(function (resolve) {
@@ -174,35 +204,35 @@
       if (progressBar) progressBar.style.width = "100%";
       if (demoStatus) demoStatus.textContent = "concluído";
       if (demoCount) demoCount.textContent = totalSteps + " de " + totalSteps + " etapas";
-      if (demoTime) demoTime.textContent = "12,4 s";
+      if (demoTime) demoTime.textContent = "9,8 s";
     };
 
     var runDemo = async function () {
       while (true) {
         resetDemo();
-        await wait(900);
+        await wait(800);
 
         for (var index = 0; index < totalSteps; index += 1) {
           setSteps(index);
           if (progressBar) {
-            progressBar.style.width = String(((index + 0.45) / totalSteps) * 100) + "%";
+            progressBar.style.width = String(((index + 0.5) / totalSteps) * 100) + "%";
           }
           if (demoStatus) demoStatus.textContent = statusByStep[index] || "executando";
-          if (demoCount) demoCount.textContent = index + " de " + totalSteps + " etapas";
-          await wait(stepDurations[index] || 1600);
+          if (demoCount) demoCount.textContent = (index + 1) + " de " + totalSteps + " etapas";
+          await wait(stepDurations[index] || 1500);
         }
 
         completeDemo();
-        await wait(3800);
+        await wait(3400);
       }
     };
 
     window.setTimeout(function () {
       runDemo();
-    }, 1100);
+    }, 900);
   }
 
-  /* Copy buttons ------------------------------------------------------------ */
+  /* Copy buttons ----------------------------------------------------------- */
 
   var copyButtons = document.querySelectorAll(".copy-btn");
 
@@ -217,7 +247,7 @@
     var ok = false;
     try {
       ok = document.execCommand("copy");
-    } catch (error) {
+    } catch {
       ok = false;
     }
     area.remove();
@@ -244,12 +274,12 @@
 
       try {
         copied = await copyText(target.textContent.trim());
-      } catch (error) {
+      } catch {
         copied = false;
       }
 
       if (!copied) {
-        announce("Não foi possível copiar automaticamente. Selecione o texto e copie manualmente.");
+        announce("Não foi possível copiar automaticamente.");
         return;
       }
 

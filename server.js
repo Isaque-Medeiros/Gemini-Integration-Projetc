@@ -76,6 +76,40 @@ app.get('/docs/:filename', async (req, res, next) => {
   }
 });
 
+const CONTROL_UI_DIST = path.join(__dirname, 'source', 'control-ui', 'dist');
+
+app.get('/mobile', (req, res, next) => {
+  const qIndex = req.originalUrl.indexOf('?');
+  const rawPath = qIndex >= 0 ? req.originalUrl.slice(0, qIndex) : req.originalUrl;
+  if (rawPath === '/mobile') {
+    const query = qIndex >= 0 ? req.originalUrl.slice(qIndex) : '';
+    return res.redirect(301, `/mobile/${query}`);
+  }
+  return next();
+});
+
+app.use(
+  '/mobile',
+  express.static(CONTROL_UI_DIST, {
+    index: 'index.html',
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.webmanifest')) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (path.basename(filePath) === 'sw.js') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  })
+);
+
+app.get('/mobile/{*splat}', (req, res, next) => {
+  if (path.extname(req.path)) {
+    return next();
+  }
+  return res.sendFile(path.join(CONTROL_UI_DIST, 'index.html'));
+});
+
 app.use(express.static(__dirname, { dotfiles: 'ignore', index: 'index.html' }));
 
 app.get('/health', (_req, res) => {

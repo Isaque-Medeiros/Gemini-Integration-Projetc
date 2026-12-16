@@ -53,6 +53,8 @@ from autoagent.screen_shield import (
     ler_estado_shield,
 )
 from autoagent.security import is_within, safe_filename
+from autoagent.settings_store import set_secret
+from autoagent.settings_store import update_settings as persist_settings_store
 from autoagent.skill_memory import SkillMemory
 from autoagent.stream_server import ScreenStreamer, StreamError, negotiate_webrtc_offer
 from autoagent.voice import VoiceError, VoiceService, validar_risco_voz
@@ -89,6 +91,9 @@ MIME_OVERRIDES = {
     ".svg": "image/svg+xml",
     ".woff2": "font/woff2",
     ".html": "text/html; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".ico": "image/x-icon",
 }
 
 _RE_URL = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
@@ -954,27 +959,159 @@ class ControlPlaneService:
         info["available_choices"] = list(MODELOS)
         return info
 
+    @staticmethod
+    def _mascarar_chave(valor: str) -> str:
+        bruto = (valor or "").strip()
+        if not bruto:
+            return ""
+        if len(bruto) <= 6:
+            return "configurada"
+        return "..." + bruto[-4:]
+
+    @staticmethod
+    def _detectar_ips_lan() -> list[str]:
+        ips: list[str] = []
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip_pref = s.getsockname()[0]
+                if ip_pref and not ip_pref.startswith("127."):
+                    ips.append(ip_pref)
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                cand = info[4][0]
+                if cand and not cand.startswith("127.") and cand not in ips:
+                    ips.append(cand)
+        except OSError:
+            pass
+        return ips[:4]
+
+    def _sincronizar_env_local(self, updates: Mapping[str, str]) -> None:
+        """Atualiza arquivo .env local se existir (sem falhar em pacotes MSIX)."""
+        for cand_dir in (self.config.install_dir, self.config.base_dir):
+            env_path = Path(cand_dir) / ".env"
+            if not env_path.is_file():
+                continue
+            try:
+                conteudo = env_path.read_text(encoding="utf-8")
+                for k, v in updates.items():
+                    pat = re.compile(rf"(?m)^{re.escape(k)}=.*$")
+                    linha = f"{k}={v}"
+                    if pat.search(conteudo):
+                        conteudo = pat.sub(lambda _m, l=linha: l, conteudo)
+                    else:
+                        conteudo = conteudo.rstrip() + f"\n{linha}\n"
+                env_path.write_text(conteudo, encoding="utf-8")
+                return
+            except OSError:
+                continue
+
     def get_settings(self) -> dict[str, Any]:
+        port = int(self.config.inbox_port or 8787)
+        host = (self.config.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
+        tok = (self.config.inbox_token or "").strip()
+        q_tok = f"/?token={urllib.parse.quote(tok)}" if tok else "/"
+        lan_ips = self._detectar_ips_lan()
+        pairing_urls: list[dict[str, str]] = []
+        if host == "0.0.0.0":
+            for ip in lan_ips:
+                pairing_urls.append({"label": f"Wi-Fi local ({ip})", "url": f"http://{ip}:{port}{q_tok}"})
+        pairing_urls.append({"label": "Este computador", "url": f"http://127.0.0.1:{port}{q_tok}"})
+
+        has_gem = bool((self.config.gemini_api_key or "").strip())
+        has_ds = bool((self.config.deepseek_api_key or "").strip())
+        has_oai = bool((self.config.openai_api_key or "").strip())
+        ollama_ok = False
+        try:
+            ollama_ok = bool(self.llm.ollama_available())
+        except Exception:  # noqa: BLE001
+            ollama_ok = False
+
         return {
             "seguranca_restrita": bool(self.config.seguranca_restrita),
             "modo_seguranca": "Restrito" if self.config.seguranca_restrita else "Autônomo",
             "default_model": self.config.default_model,
             "token_economy_modo": bool(self.config.token_economy_modo),
-            "host": self.config.inbox_host,
-            "port": self.config.inbox_port,
+            "host": host,
+            "port": port,
+            "has_gemini_key": has_gem,
+            "has_deepseek_key": has_ds,
+            "has_openai_key": has_oai,
+            "gemini_key_hint": self._mascarar_chave(self.config.gemini_api_key),
+            "deepseek_key_hint": self._mascarar_chave(self.config.deepseek_api_key),
+            "openai_key_hint": self._mascarar_chave(self.config.openai_api_key),
+            "vision_ready": has_gem or has_oai,
+            "ai_configured": has_gem or has_ds or has_oai or ollama_ok,
+            "lan_ips": lan_ips,
+            "pairing_urls": pairing_urls,
+            "restart_required": bool(getattr(self, "_restart_required", False)),
         }
 
     def update_settings(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        settings_patch: dict[str, Any] = {}
+        env_updates: dict[str, str] = {}
+
         if "seguranca_restrita" in payload:
             restrito = bool(payload["seguranca_restrita"])
             self.config.seguranca_restrita = restrito
-            os.environ["SEGURANCA_RESTRITA"] = "true" if restrito else "false"
+            val_str = "true" if restrito else "false"
+            os.environ["SEGURANCA_RESTRITA"] = val_str
+            settings_patch["SEGURANCA_RESTRITA"] = restrito
+            env_updates["SEGURANCA_RESTRITA"] = val_str
+
         if "default_model" in payload:
             cand = str(payload["default_model"] or "").strip().lower()
             if cand in MODELOS:
                 self.config.default_model = cand
+                os.environ["DEFAULT_MODEL"] = cand
+                settings_patch["DEFAULT_MODEL"] = cand
+                env_updates["DEFAULT_MODEL"] = cand
+
         if "token_economy_modo" in payload:
-            self.config.token_economy_modo = bool(payload["token_economy_modo"])
+            econ = bool(payload["token_economy_modo"])
+            self.config.token_economy_modo = econ
+            val_econ = "true" if econ else "false"
+            os.environ["TOKEN_ECONOMY_MODE"] = val_econ
+            settings_patch["TOKEN_ECONOMY_MODE"] = econ
+            env_updates["TOKEN_ECONOMY_MODE"] = val_econ
+
+        if "inbox_host" in payload:
+            cand_host = str(payload["inbox_host"] or "").strip()
+            if cand_host in {"127.0.0.1", "0.0.0.0", "localhost"}:
+                if cand_host != self.config.inbox_host:
+                    self._restart_required = True
+                self.config.inbox_host = cand_host
+                os.environ["INBOX_HOST"] = cand_host
+                settings_patch["INBOX_HOST"] = cand_host
+                env_updates["INBOX_HOST"] = cand_host
+
+        key_map = (
+            ("gemini_api_key", "GEMINI_API_KEY", "gemini_api_key"),
+            ("deepseek_api_key", "DEEPSEEK_API_KEY", "deepseek_api_key"),
+            ("openai_api_key", "OPENAI_API_KEY", "openai_api_key"),
+        )
+        for field_name, env_key, cfg_attr in key_map:
+            if field_name in payload:
+                raw_val = str(payload.get(field_name) or "").strip()
+                if raw_val and not raw_val.startswith("..."):
+                    setattr(self.config, cfg_attr, raw_val)
+                    os.environ[env_key] = raw_val
+                    try:
+                        set_secret(env_key, raw_val)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    env_updates[env_key] = raw_val
+
+        if settings_patch:
+            try:
+                persist_settings_store(self.config.data_dir, settings_patch)
+            except Exception:  # noqa: BLE001
+                pass
+        if env_updates:
+            self._sincronizar_env_local(env_updates)
+
         return self.get_settings()
 
     def screen_shield_state(self) -> dict[str, Any]:

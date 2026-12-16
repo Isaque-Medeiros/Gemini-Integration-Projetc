@@ -2,17 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Image as ImageIcon,
-  Menu,
   MessageSquare,
   Monitor,
   Shield,
   Square,
-  X,
 } from 'lucide-react'
-import { ApiError, controlApi, getSavedToken, saveToken } from './api'
+import { ApiError, controlApi, getSavedToken, getWsUrl, saveToken } from './api'
 import { ChatView } from './components/ChatView'
+import { ClimoMascot } from './components/ClimoMascot'
 import { LiveStreamView } from './components/LiveStreamView'
 import { MediaGalleryView } from './components/MediaGalleryView'
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton'
 import { SecurityPanelView } from './components/SecurityPanelView'
 import { TimelineView } from './components/TimelineView'
 import { TokenPairGate } from './components/TokenPairGate'
@@ -23,18 +23,19 @@ import type {
   ControlSettings,
   MediaArtifact,
   ModelsStatus,
+  SettingsUpdatePayload,
   ShieldState,
   SkillItem,
   TaskStep,
   ViewKey,
 } from './types'
 
-const NAV_ITEMS: Array<{ key: ViewKey; label: string; icon: typeof MessageSquare }> = [
-  { key: 'chat', label: 'Chat Jarvis', icon: MessageSquare },
-  { key: 'live', label: 'Tela ao Vivo', icon: Monitor },
-  { key: 'timeline', label: 'Timeline & Logs', icon: Activity },
-  { key: 'media', label: 'Mídias & Relatórios', icon: ImageIcon },
-  { key: 'security', label: 'Segurança & Modelos', icon: Shield },
+const NAV_ITEMS: Array<{ key: ViewKey; label: string; shortLabel: string; icon: typeof MessageSquare }> = [
+  { key: 'chat', label: 'Chat Jarvis', shortLabel: 'Chat', icon: MessageSquare },
+  { key: 'live', label: 'Tela ao Vivo', shortLabel: 'Ao Vivo', icon: Monitor },
+  { key: 'timeline', label: 'Timeline & Logs', shortLabel: 'Logs', icon: Activity },
+  { key: 'media', label: 'Mídias & Relatórios', shortLabel: 'Mídias', icon: ImageIcon },
+  { key: 'security', label: 'Segurança & Modelos', shortLabel: 'Sistema', icon: Shield },
 ]
 
 export function App() {
@@ -52,7 +53,6 @@ export function App() {
   const [connecting, setConnecting] = useState(false)
 
   const [view, setView] = useState<ViewKey>('chat')
-  const [mobileMenu, setMobileMenu] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -126,7 +126,6 @@ export function App() {
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Aplica evento em tempo real recebido por WS /ws/events
   const applyBusEvent = useCallback(
     (ev: BusEvent) => {
       const type = ev.type
@@ -197,7 +196,6 @@ export function App() {
           if (data.tokens && typeof data.tokens === 'object') {
             current.tokens = data.tokens as ClimoTask['tokens']
           }
-          // Atualiza galeria de mídia ao finalizar tarefa com artefatos
           void controlApi.listMedia(token).then((r) => setMedia(r.media || [])).catch(() => {})
         }
 
@@ -213,7 +211,6 @@ export function App() {
     [token],
   )
 
-  // Conexão WebSocket /ws/events com reconexão automática
   useEffect(() => {
     if (!authReady || !token) return
     let active = true
@@ -221,8 +218,7 @@ export function App() {
 
     const connectWs = () => {
       if (!active) return
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${proto}//${window.location.host}/ws/events?token=${encodeURIComponent(token)}`
+      const wsUrl = getWsUrl('/ws/events', token)
       const ws = new WebSocket(wsUrl)
       wsRef.current = ws
 
@@ -234,7 +230,7 @@ export function App() {
           const parsed = JSON.parse(evt.data) as BusEvent
           applyBusEvent(parsed)
         } catch {
-          // ignore malformed keepalives
+          // ignore keepalive frames
         }
       }
       ws.onclose = () => {
@@ -296,10 +292,16 @@ export function App() {
     setTasks(res.tasks || [])
   }
 
-  const handleUpdateSettings = async (patch: Partial<ControlSettings>) => {
+  const handleUpdateSettings = async (patch: SettingsUpdatePayload) => {
     const updated = await controlApi.updateSettings(token, patch)
     setSettings(updated)
     if (updated.default_model) setSelectedModel(updated.default_model)
+    try {
+      const freshModels = await controlApi.getModels(token)
+      setModels(freshModels)
+    } catch {
+      // ignore transient models refresh failure
+    }
   }
 
   const handleUnlockShield = async (pin: string): Promise<string> => {
@@ -330,31 +332,24 @@ export function App() {
   const activeNav = NAV_ITEMS.find((n) => n.key === view) || NAV_ITEMS[0]
 
   return (
-    <div className="min-h-screen bg-[#EEF4FF] flex">
-      {/* Sidebar fixa no desktop / drawer no mobile */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-30 w-64 bg-white border-r border-[#E4EAF3] flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          mobileMenu ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <div className="h-16 px-5 border-b border-[#E4EAF3] flex items-center justify-between">
+    <div className="min-h-screen bg-[#F4F7FC] flex flex-col lg:flex-row">
+      {/* Sidebar Desktop (256px) */}
+      <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-[#E4EAF3] flex-col">
+        <div className="h-14 px-5 border-b border-[#E4EAF3] flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5">
-            <img src="/logo-mark.svg" alt="Climo" className="w-8 h-8" />
-            <div>
-              <div className="text-base font-bold text-[#0B1B33] leading-none">Climo</div>
-              <div className="text-[11px] font-mono text-[#5A6B85] mt-0.5">v{version}</div>
+            <ClimoMascot
+              mood={runningTasks.length > 0 ? 'thinking' : wsConnected ? 'idle' : 'alert'}
+              size="xs"
+              label="Climo"
+            />
+            <div className="flex items-baseline gap-2">
+              <span className="text-base font-bold text-[#0B1B33] leading-none">Climo</span>
+              <span className="text-[11px] font-mono text-[#5A6B85] tabular-nums">v{version}</span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setMobileMenu(false)}
-            className="lg:hidden p-1.5 text-[#5A6B85] hover:text-[#0B1B33]"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="flex-1 p-3 space-y-1" aria-label="Navegação desktop">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const active = view === item.key
@@ -362,26 +357,23 @@ export function App() {
               <button
                 key={item.key}
                 type="button"
-                onClick={() => {
-                  setView(item.key)
-                  setMobileMenu(false)
-                }}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                onClick={() => setView(item.key)}
+                className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#EEF4FF] text-[#0047E0] font-semibold'
                     : 'text-[#5A6B85] hover:bg-[#F8FAFF] hover:text-[#0B1B33]'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${active ? 'text-[#0A5CFF]' : 'text-[#5A6B85]'}`} />
-                <span>{item.label}</span>
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0A5CFF]' : 'text-[#5A6B85]'}`} />
+                <span className="truncate">{item.label}</span>
               </button>
             )
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#E4EAF3] text-xs space-y-1.5">
+        <div className="p-4 border-t border-[#E4EAF3] text-xs space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[#5A6B85]">Tempo real (WS)</span>
+            <span className="text-[#5A6B85]">Tempo real</span>
             <span
               className={`font-mono font-semibold ${
                 wsConnected ? 'text-[#16A34A]' : 'text-[#D97706]'
@@ -409,29 +401,40 @@ export function App() {
         </div>
       </aside>
 
-      {/* Conteúdo principal */}
+      {/* Área Principal */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 bg-white border-b border-[#E4EAF3] px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenu(true)}
-              className="lg:hidden p-2 rounded-lg border border-[#E4EAF3] text-[#0B1B33]"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+        <header className="sticky top-0 z-30 h-13 lg:h-14 bg-white/95 backdrop-blur-md border-b border-[#E4EAF3] px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="lg:hidden shrink-0">
+              <ClimoMascot
+                mood={runningTasks.length > 0 ? 'thinking' : wsConnected ? 'idle' : 'alert'}
+                size="xs"
+                label="Climo"
+              />
+            </div>
             <div className="text-sm text-[#5A6B85] truncate">
-              Climo <span className="mx-1.5 text-[#CBD5E1]">/</span>{' '}
+              <span className="font-semibold text-[#0B1B33] lg:font-normal lg:text-[#5A6B85]">
+                Climo
+              </span>
+              <span className="mx-1.5 text-[#CBD5E1]">/</span>
               <span className="font-semibold text-[#0B1B33]">{activeNav.label}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <span
+              className={`lg:hidden font-mono text-[11px] font-semibold ${
+                wsConnected ? 'text-[#16A34A]' : 'text-[#D97706]'
+              }`}
+            >
+              {wsConnected ? 'ON' : 'OFF'}
+            </span>
             {runningTasks.length > 0 && (
               <button
                 type="button"
                 onClick={() => handleCancelTask(runningTasks[0].id)}
-                className="px-3 py-1.5 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-xs font-semibold text-[#DC2626] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-xs font-semibold text-[#DC2626] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Square className="w-3 h-3 fill-current" />
                 Failsafe ({runningTasks.length})
@@ -440,30 +443,53 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 overflow-y-auto">
           <div className="max-w-7xl mx-auto h-full">
             {view === 'chat' && (
-              <div className="h-[calc(100vh-8rem)] min-h-[540px]">
-                <ChatView
-                  token={token}
-                  messages={messages}
-                  tasksMap={tasksMap}
-                  selectedModel={selectedModel}
-                  availableModels={models?.available_choices || []}
-                  sending={sendingChat}
-                  onSelectModel={setSelectedModel}
-                  onSendMessage={handleSendChat}
-                  onConfirmOrder={handleConfirmOrder}
-                  onCancelTask={handleCancelTask}
-                  onOpenMedia={(item) => {
-                    setSelectedMedia(item)
-                    setView('media')
-                  }}
-                  onRefreshChat={async () => {
-                    const refreshed = await controlApi.getChat(token)
-                    setMessages(refreshed.messages || [])
-                  }}
-                />
+              <div className="space-y-3 h-[calc(100dvh-9.2rem)] lg:h-[calc(100vh-6.8rem)] min-h-[460px] flex flex-col">
+                {settings && settings.ai_configured === false && (
+                  <div className="bg-[#FFF7E6] border border-[#FCD34D] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div className="text-xs sm:text-sm text-[#78350F]">
+                      <strong className="font-semibold">Falta só um passo:</strong> cole sua
+                      chave de IA (Google Gemini ou DeepSeek) para o Climo enxergar a tela e
+                      executar comandos.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setView('security')}
+                      className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#0A5CFF] hover:bg-[#0047E0] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Configurar IA agora
+                    </button>
+                  </div>
+                )}
+                <div className="flex-1 min-h-0">
+                  <ChatView
+                    token={token}
+                    messages={messages}
+                    tasksMap={tasksMap}
+                    media={media}
+                    selectedModel={selectedModel}
+                    availableModels={models?.available_choices || []}
+                    sending={sendingChat}
+                    onSelectModel={setSelectedModel}
+                    onSendMessage={handleSendChat}
+                    onConfirmOrder={handleConfirmOrder}
+                    onCancelTask={handleCancelTask}
+                    onMediaCreated={(item) => {
+                      setMedia((prev) => [item, ...prev.filter((m) => m.name !== item.name)])
+                    }}
+                    onOpenMedia={(item) => {
+                      setSelectedMedia(item)
+                      setView('media')
+                    }}
+                    onOpenLive={() => setView('live')}
+                    onRefreshChat={async () => {
+                      const refreshed = await controlApi.getChat(token)
+                      setMessages(refreshed.messages || [])
+                    }}
+                  />
+                </div>
               </div>
             )}
 
@@ -526,6 +552,38 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {/* Bottom Tab Bar Mobile (Thumb Zone <= 64px) */}
+      <nav
+        aria-label="Navegação móvel"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E4EAF3] pb-safe"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            const active = view === item.key
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setView(item.key)}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  active ? 'text-[#0A5CFF]' : 'text-[#5A6B85]'
+                }`}
+              >
+                {active && (
+                  <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 bg-[#0A5CFF] rounded-b" />
+                )}
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-semibold tracking-tight leading-none">
+                  {item.shortLabel}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+      <OfflineIndicator />
     </div>
   )
 }

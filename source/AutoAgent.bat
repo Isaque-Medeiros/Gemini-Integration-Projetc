@@ -94,17 +94,23 @@ if not defined SILENCIOSO echo   [Climo] Iniciando listener da fila: %FILA%
 start "Climo - Listener" /min "%PY%" watcher.py
 
 REM ---------------------------------------------------------------------------
-REM 5) Inbox HTTP (opcional)
+REM 5) Central Web / Inbox HTTP (opcional)
 REM ---------------------------------------------------------------------------
 findstr /b /c:"INBOX_ENABLED=true" "%RAIZ%.env" >nul 2>&1
 if not errorlevel 1 (
     netstat -ano 2>nul | findstr ":8787" | findstr "LISTENING" >nul 2>&1
     if errorlevel 1 (
-        call :logar "iniciando inbox HTTP na porta 8787"
-        if not defined SILENCIOSO echo   [Climo] Iniciando inbox HTTP...
-        start "Climo - Inbox" /min "%PY%" inbox_server.py
+        if exist "%RAIZ%control_server.py" (
+            call :logar "iniciando Central Web (control_server --no-dispatch) na porta 8787"
+            if not defined SILENCIOSO echo   [Climo] Iniciando Central Web na porta 8787...
+            start "Climo - Central Web" /min "%PY%" control_server.py --no-dispatch
+        ) else (
+            call :logar "iniciando inbox HTTP na porta 8787"
+            if not defined SILENCIOSO echo   [Climo] Iniciando inbox HTTP...
+            start "Climo - Inbox" /min "%PY%" inbox_server.py
+        )
     ) else (
-        call :logar "inbox ja escutando na porta 8787"
+        call :logar "porta 8787 ja em uso pela Central/Inbox"
     )
 )
 

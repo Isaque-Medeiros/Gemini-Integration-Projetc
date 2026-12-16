@@ -1,19 +1,29 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
   ArrowUp,
+  Camera,
   CheckCircle2,
+  Clapperboard,
   Cpu,
+  Download,
+  ExternalLink,
+  Film,
+  Image as ImageIcon,
+  Maximize2,
   Mic,
   MicOff,
+  Monitor,
   Square,
   Terminal,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from 'lucide-react'
-import { controlApi, mediaUrlWithToken } from '../api'
+import { controlApi, getWsUrl, mediaUrlWithToken } from '../api'
 import type { ChatMessage, ClimoTask, MediaArtifact, VoiceSafety } from '../types'
+import { ClimoMascot, type ClimoMascotMood } from './ClimoMascot'
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string
@@ -44,6 +54,7 @@ interface ChatViewProps {
   token: string
   messages: ChatMessage[]
   tasksMap: Record<string, ClimoTask>
+  media: MediaArtifact[]
   selectedModel: string
   availableModels: string[]
   sending: boolean
@@ -51,14 +62,16 @@ interface ChatViewProps {
   onSendMessage: (text: string) => Promise<void>
   onConfirmOrder: (order: Record<string, unknown>) => Promise<void>
   onCancelTask: (taskId: string) => Promise<void>
+  onMediaCreated: (item: MediaArtifact) => void
   onOpenMedia: (item: MediaArtifact) => void
+  onOpenLive: () => void
   onRefreshChat?: () => Promise<void>
 }
 
 const SUGGESTIONS = [
+  'Abra o Paint e desenhe um cachorrinho simples',
   'Tire um print da tela atual e me mostre aqui',
   'Execute no PowerShell: Get-Date',
-  'Abra https://example.com e leia o título da página',
   'Mostre os processos que estão consumindo mais memória',
 ]
 
@@ -73,6 +86,7 @@ export function ChatView({
   token,
   messages,
   tasksMap,
+  media,
   selectedModel,
   availableModels,
   sending,
@@ -80,7 +94,9 @@ export function ChatView({
   onSendMessage,
   onConfirmOrder,
   onCancelTask,
+  onMediaCreated,
   onOpenMedia,
+  onOpenLive,
   onRefreshChat,
 }: ChatViewProps) {
   const [input, setInput] = useState('')
@@ -95,15 +111,106 @@ export function ChatView({
     safety: VoiceSafety
   } | null>(null)
 
+  // Recursos estilo Gemini / AI Studio: Espiar Tela ao Vivo + Gaveta de Mídias + Lightbox
+  const [showLivePeek, setShowLivePeek] = useState(false)
+  const [livePeekUrl, setLivePeekUrl] = useState('')
+  const [livePeekConnected, setLivePeekConnected] = useState(false)
+  const [showMediaDrawer, setShowMediaDrawer] = useState(false)
+  const [drawerTab, setDrawerTab] = useState<'all' | 'image' | 'video' | 'report'>('all')
+  const [lightboxMedia, setLightboxMedia] = useState<{ url: string; name: string; kind: 'image' | 'video' } | null>(null)
+  const [capturingPrint, setCapturingPrint] = useState(false)
+  const [recordingClip, setRecordingClip] = useState(false)
+  const [quickCaptureNotice, setQuickCaptureNotice] = useState('')
+
   const endRef = useRef<HTMLDivElement>(null)
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
   const lastSpokenMsgIdRef = useRef<string>('')
+  const livePeekPrevUrlRef = useRef<string>('')
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length])
+
+  // Mini stream WebSocket quando "Espiar Tela" estiver aberto no chat
+  useEffect(() => {
+    if (!showLivePeek || !token) {
+      setLivePeekConnected(false)
+      return
+    }
+    let active = true
+    let fmtHint = 'image/jpeg'
+    const ws = new WebSocket(getWsUrl('/ws/stream', token))
+    ws.binaryType = 'arraybuffer'
+
+    ws.onopen = () => {
+      if (active) setLivePeekConnected(true)
+    }
+    ws.onmessage = (evt) => {
+      if (!active) return
+      if (typeof evt.data === 'string') {
+        try {
+          const parsed = JSON.parse(evt.data) as { format?: string }
+          if (parsed.format === 'webp') fmtHint = 'image/webp'
+          else if (parsed.format === 'jpeg') fmtHint = 'image/jpeg'
+        } catch {
+          // ignore
+        }
+        return
+      }
+      if (evt.data instanceof ArrayBuffer) {
+        const blob = new Blob([evt.data], { type: fmtHint })
+        const nextUrl = URL.createObjectURL(blob)
+        if (livePeekPrevUrlRef.current) URL.revokeObjectURL(livePeekPrevUrlRef.current)
+        livePeekPrevUrlRef.current = nextUrl
+        setLivePeekUrl(nextUrl)
+      }
+    }
+    ws.onclose = () => {
+      if (active) setLivePeekConnected(false)
+    }
+    return () => {
+      active = false
+      ws.close()
+    }
+  }, [showLivePeek, token])
+
+  useEffect(() => {
+    return () => {
+      if (livePeekPrevUrlRef.current) URL.revokeObjectURL(livePeekPrevUrlRef.current)
+    }
+  }, [])
+
+  const hasRunningTask = useMemo(
+    () => Object.values(tasksMap).some((t) => t.state === 'running' || t.state === 'queued'),
+    [tasksMap],
+  )
+
+  const headerMood: ClimoMascotMood = useMemo(() => {
+    if (listening) return 'listening'
+    if (sending || transcribing || hasRunningTask) return 'thinking'
+    const last = messages[messages.length - 1]
+    if (last?.role === 'assistant') {
+      const st = (last.task_id ? tasksMap[last.task_id]?.status : last.status) || ''
+      if (st === 'SUCESSO') return 'happy'
+      if (st === 'ERRO' || st === 'TIMEOUT') return 'alert'
+    }
+    return 'idle'
+  }, [listening, sending, transcribing, hasRunningTask, messages, tasksMap])
+
+  const statusLine = listening
+    ? 'Ouvindo seu pedido em português...'
+    : transcribing
+      ? 'Transcrevendo áudio...'
+      : sending || hasRunningTask
+        ? 'Executando no seu Windows agora...'
+        : 'Online — envie texto, voz ou abra a tela ao vivo'
+
+  const filteredDrawerMedia = useMemo(() => {
+    if (drawerTab === 'all') return media
+    return media.filter((m) => m.kind === drawerTab)
+  }, [media, drawerTab])
 
   const speakShortText = async (textToSpeak: string) => {
     const clean = textToSpeak.trim()
@@ -116,7 +223,7 @@ export function ChatView({
         return
       }
     } catch {
-      // cai para Web Speech Synthesis no navegador
+      // fallback Web Speech Synthesis
     }
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel()
@@ -126,7 +233,6 @@ export function ChatView({
     }
   }
 
-  // Reproduz resposta curta do assistente quando TTS está ativo
   useEffect(() => {
     if (!ttsEnabled || messages.length === 0) return
     const last = messages[messages.length - 1]
@@ -134,6 +240,50 @@ export function ChatView({
     lastSpokenMsgIdRef.current = last.id
     void speakShortText(last.text)
   }, [messages, ttsEnabled]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleQuickSnapshot = async () => {
+    if (capturingPrint) return
+    setCapturingPrint(true)
+    setQuickCaptureNotice('')
+    try {
+      const res = await controlApi.streamSnapshot(token)
+      if (res.media) {
+        onMediaCreated(res.media)
+        setQuickCaptureNotice(`Print salvo: ${res.media.name}`)
+        setLightboxMedia({
+          url: mediaUrlWithToken(res.media.url, token),
+          name: res.media.name,
+          kind: 'image',
+        })
+      }
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Falha ao capturar print da tela.')
+    } finally {
+      setCapturingPrint(false)
+    }
+  }
+
+  const handleQuickClip = async () => {
+    if (recordingClip) return
+    setRecordingClip(true)
+    setQuickCaptureNotice('')
+    try {
+      const res = await controlApi.streamClip(token, { duration_s: 5 })
+      if (res.media) {
+        onMediaCreated(res.media)
+        setQuickCaptureNotice(`Vídeo 5s salvo: ${res.media.name}`)
+        setLightboxMedia({
+          url: mediaUrlWithToken(res.media.url, token),
+          name: res.media.name,
+          kind: 'video',
+        })
+      }
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Falha ao gravar clipe da tela.')
+    } finally {
+      setRecordingClip(false)
+    }
+  }
 
   const handleFinalTranscript = async (transcript: string, confirmed = false) => {
     const clean = transcript.trim()
@@ -158,7 +308,9 @@ export function ChatView({
           safety: res.safety,
         })
         if (ttsEnabled) {
-          void speakShortText(`Preciso de confirmação antes de executar: ${res.confirmation_reason || res.safety.confirmation_reason}`)
+          void speakShortText(
+            `Preciso de confirmação antes de executar: ${res.confirmation_reason || res.safety.confirmation_reason}`,
+          )
         }
         return
       }
@@ -276,7 +428,6 @@ export function ChatView({
         if (ev.error === 'not-allowed') {
           setVoiceError('Permissão de microfone negada pelo navegador.')
         } else if (ev.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
-          // Tenta fallback de gravação para o backend caso Web Speech falhe (ex. offline/rede)
           void startFallbackRecorder()
         }
       }
@@ -308,54 +459,83 @@ export function ChatView({
 
   return (
     <div className="flex flex-col h-full bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden">
-      {/* Cabeçalho contextual do chat */}
-      <div className="px-5 py-3.5 border-b border-[#E4EAF3] bg-[#F8FAFF] flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-bold text-[#0B1B33]">Chat Jarvis Unificado</h2>
-          <p className="text-xs text-[#5A6B85]">
-            Descreva ou fale o que deseja em português; o Climo planeja, escolhe o motor e devolve prints e vídeos aqui.
-          </p>
+      {/* Cabeçalho vivo estilo Gemini / AI Studio */}
+      <div className="px-3.5 sm:px-5 py-2.5 border-b border-[#E4EAF3] bg-[#F8FAFF] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <ClimoMascot mood={headerMood} size="sm" label="Rosto animado do Climo" />
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-[#0B1B33] leading-tight">
+              Climo
+            </h2>
+            <p className="text-[11px] sm:text-xs text-[#5A6B85] truncate">
+              {statusLine}
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setShowLivePeek((v) => !v)}
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              showLivePeek
+                ? 'bg-[#0A5CFF] border-[#0A5CFF] text-white'
+                : 'bg-white border-[#DCE8FF] text-[#0B1B33] hover:bg-[#EEF4FF]'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>Ao Vivo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMediaDrawer((v) => !v)}
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              showMediaDrawer
+                ? 'bg-[#EEF4FF] border-[#0A5CFF] text-[#0047E0]'
+                : 'bg-white border-[#DCE8FF] text-[#0B1B33] hover:bg-[#EEF4FF]'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span className="tabular-nums">Mídias ({media.length})</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setHandsFree((h) => !h)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+            className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
               handsFree
                 ? 'bg-[#0A5CFF] border-[#0A5CFF] text-white'
                 : 'bg-white border-[#DCE8FF] text-[#5A6B85] hover:text-[#0B1B33]'
             }`}
-            title="Quando ativo, comandos falados seguros são enviados automaticamente após pausar a fala."
           >
-            Hands-Free {handsFree ? 'ON' : 'OFF'}
+            Voz Auto {handsFree ? 'ON' : 'OFF'}
           </button>
 
           <button
             type="button"
             onClick={() => setTtsEnabled((t) => !t)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            aria-label={ttsEnabled ? 'Desativar resposta falada' : 'Ativar resposta falada'}
+            className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               ttsEnabled
                 ? 'bg-[#EEF4FF] border-[#0A5CFF] text-[#0047E0]'
                 : 'bg-white border-[#DCE8FF] text-[#5A6B85] hover:text-[#0B1B33]'
             }`}
-            title="Ativar síntese de voz (TTS) para respostas curtas"
           >
             {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            Voz TTS
+            <span className="hidden sm:inline">Fala</span>
           </button>
 
-          <label htmlFor="chat-model-select" className="text-xs font-medium text-[#5A6B85]">
-            Modelo:
-          </label>
           <select
             id="chat-model-select"
+            aria-label="Selecionar modelo de IA"
             value={selectedModel}
             onChange={(e) => onSelectModel(e.target.value)}
-            className="text-xs font-medium text-[#0B1B33] bg-white border border-[#DCE8FF] rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#0A5CFF]"
+            className="min-h-[40px] text-xs font-semibold text-[#0B1B33] bg-white border border-[#DCE8FF] rounded-xl px-2.5 py-1.5 focus:outline-none focus:border-[#0A5CFF]"
           >
             {(availableModels.length > 0
               ? availableModels
-              : ['auto', 'deepseek-api', 'gemini-flash', 'gemma4-local']
+              : ['auto', 'gemini-flash', 'deepseek-api', 'gemma4-local']
             ).map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -365,16 +545,182 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Lista de mensagens */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">
+      {/* Painel acoplado: Espiar Tela ao Vivo sem sair do chat */}
+      {showLivePeek && (
+        <div className="border-b border-[#E4EAF3] bg-[#0B1B33] text-white p-3 sm:px-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-[#49D6FF]" />
+              <span>
+                Tela do Windows ao Vivo ·{' '}
+                {livePeekConnected ? 'Transmitindo' : 'Conectando stream...'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={capturingPrint}
+                onClick={() => void handleQuickSnapshot()}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                {capturingPrint ? 'Tirando...' : 'Print'}
+              </button>
+              <button
+                type="button"
+                disabled={recordingClip}
+                onClick={() => void handleQuickClip()}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                {recordingClip ? 'Gravando...' : 'Vídeo 5s'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenLive}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                Controlar Tela
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLivePeek(false)}
+                aria-label="Fechar prévia ao vivo"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-white/15 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl overflow-hidden bg-black/40 border border-white/10 flex items-center justify-center max-h-56">
+            {livePeekUrl ? (
+              <img
+                src={livePeekUrl}
+                alt="Prévia ao vivo da tela do computador"
+                className="max-h-56 w-auto object-contain"
+              />
+            ) : (
+              <div className="py-8 text-xs text-white/70">
+                Aguardando imagem da tela do computador...
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Gaveta rápida de Prints, Vídeos e Relatórios dentro do chat */}
+      {showMediaDrawer && (
+        <div className="border-b border-[#E4EAF3] bg-[#F8FAFF] p-3 sm:px-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  ['all', 'Tudo'],
+                  ['image', 'Prints'],
+                  ['video', 'Vídeos'],
+                  ['report', 'Relatórios'],
+                ] as const
+              ).map(([tabKey, tabLabel]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setDrawerTab(tabKey)}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    drawerTab === tabKey
+                      ? 'bg-[#0A5CFF] text-white'
+                      : 'bg-white border border-[#DCE8FF] text-[#5A6B85] hover:text-[#0B1B33]'
+                  }`}
+                >
+                  {tabLabel}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMediaDrawer(false)}
+              className="text-xs font-semibold text-[#5A6B85] hover:text-[#0B1B33] cursor-pointer px-2 py-1"
+            >
+              Fechar
+            </button>
+          </div>
+
+          {filteredDrawerMedia.length === 0 ? (
+            <div className="text-xs text-[#5A6B85] py-3">
+              Nenhum arquivo capturado nessa categoria ainda. Use os botões de Print ou Vídeo para capturar agora.
+            </div>
+          ) : (
+            <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+              {filteredDrawerMedia.slice(0, 12).map((item) => {
+                const src = mediaUrlWithToken(item.url, token)
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    onClick={() => {
+                      if (item.kind === 'image' || item.kind === 'video') {
+                        setLightboxMedia({ url: src, name: item.name, kind: item.kind })
+                      } else {
+                        onOpenMedia(item)
+                      }
+                    }}
+                    className="w-36 shrink-0 rounded-xl border border-[#DCE8FF] bg-white hover:border-[#0A5CFF] overflow-hidden text-left cursor-pointer transition-colors"
+                  >
+                    {item.kind === 'image' ? (
+                      <img src={src} alt={item.name} className="w-full h-20 object-cover" />
+                    ) : item.kind === 'video' ? (
+                      <div className="w-full h-20 bg-[#0B1B33] text-white flex flex-col items-center justify-center gap-1">
+                        <Film className="w-5 h-5 text-[#49D6FF]" />
+                        <span className="text-[10px] font-semibold">Vídeo MP4</span>
+                      </div>
+                    ) : (
+                      <div className="w-full h-20 bg-[#EEF4FF] text-[#0047E0] flex flex-col items-center justify-center gap-1">
+                        <Terminal className="w-5 h-5" />
+                        <span className="text-[10px] font-semibold">Relatório</span>
+                      </div>
+                    )}
+                    <div className="px-2 py-1.5 text-[11px] font-mono text-[#0B1B33] truncate">
+                      {item.name}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {quickCaptureNotice && (
+        <div className="px-4 py-2 bg-[#ECFDF5] border-b border-[#A7F3D0] text-xs font-medium text-[#065F46] flex items-center justify-between gap-2">
+          <span>{quickCaptureNotice}</span>
+          <button
+            type="button"
+            onClick={() => setQuickCaptureNotice('')}
+            className="text-[#065F46] hover:underline cursor-pointer"
+          >
+            Ok
+          </button>
+        </div>
+      )}
+
+      {/* Feed de Conversa estilo Gemini / AI Studio */}
+      <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-5">
         {messages.length === 0 ? (
-          <div className="max-w-xl mx-auto my-8 text-center">
-            <img src="/logo-mark.svg" alt="" className="w-12 h-12 mx-auto mb-3 opacity-90" />
-            <h3 className="text-base font-bold text-[#0B1B33] mb-1">
-              Pronto para receber ordens em linguagem natural
+          <div className="max-w-2xl mx-auto my-4 sm:my-8 text-center">
+            <div className="flex justify-center mb-4">
+              <ClimoMascot
+                mood={headerMood}
+                size="xl"
+                label="Toque no Climo para interagir"
+              />
+            </div>
+            <h3 className="text-lg sm:text-xl font-bold text-[#0B1B33] mb-1.5">
+              Olá! Eu sou o Climo
             </h3>
-            <p className="text-sm text-[#5A6B85] mb-5">
-              Sem editar arquivos JSON nem depender do Google Drive. Escolha um exemplo abaixo ou digite sua instrução.
+            <p className="text-xs sm:text-sm text-[#5A6B85] mb-6 max-w-md mx-auto leading-relaxed">
+              Peça qualquer tarefa no seu Windows por texto ou voz — acompanhe prints,
+              vídeos e a tela ao vivo direto por aqui.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
               {SUGGESTIONS.map((item) => (
@@ -382,7 +728,7 @@ export function ChatView({
                   key={item}
                   type="button"
                   onClick={() => setInput(item)}
-                  className="p-3 rounded-xl border border-[#DCE8FF] bg-[#EEF4FF]/60 hover:bg-[#EEF4FF] text-xs font-medium text-[#0B1B33] transition-colors text-left cursor-pointer"
+                  className="min-h-[50px] p-3.5 rounded-2xl border border-[#DCE8FF] bg-[#F8FAFF] hover:bg-[#EEF4FF] text-xs font-medium text-[#0B1B33] transition-colors text-left cursor-pointer"
                 >
                   {item}
                 </button>
@@ -400,16 +746,30 @@ export function ChatView({
             const steps = linkedTask?.steps || []
             const confirmDismissed = dismissedConfirms[msg.id]
 
+            const msgMood: ClimoMascotMood = isRunning
+              ? 'thinking'
+              : statusText === 'SUCESSO'
+                ? 'happy'
+                : statusText === 'ERRO' || statusText === 'TIMEOUT'
+                  ? 'alert'
+                  : 'idle'
+
             return (
               <div
                 key={msg.id}
-                className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
+                className={`flex items-start gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
               >
+                {!isUser && (
+                  <div className="pt-0.5 shrink-0">
+                    <ClimoMascot mood={msgMood} size="xs" label="Climo" />
+                  </div>
+                )}
+
                 <div
                   className={`max-w-3xl w-full sm:w-auto rounded-2xl px-4 py-3.5 border ${
                     isUser
-                      ? 'bg-[#0A5CFF] border-[#0A5CFF] text-white sm:min-w-[260px]'
-                      : 'bg-[#F8FAFF] border-[#E4EAF3] text-[#0B1B33] sm:min-w-[420px]'
+                      ? 'bg-[#0A5CFF] border-[#0A5CFF] text-white sm:min-w-[240px]'
+                      : 'bg-[#F8FAFF] border-[#E4EAF3] text-[#0B1B33] sm:min-w-[360px] flex-1'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-4 mb-1.5">
@@ -433,7 +793,7 @@ export function ChatView({
 
                   {!isUser && (msg.engine || msg.modelo || statusText) && (
                     <div className="mt-3 pt-2.5 border-t border-[#E4EAF3] flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div className="flex flex-wrap items-center gap-3 text-[#5A6B85]">
+                      <div className="flex flex-wrap items-center gap-2.5 text-[#5A6B85]">
                         {msg.engine && (
                           <span className="inline-flex items-center gap-1 font-medium text-[#0B1B33]">
                             <Cpu className="w-3.5 h-3.5 text-[#0A5CFF]" />
@@ -468,7 +828,6 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* Confirmação para ações destrutivas */}
                   {!isUser && msg.confirmation_required && msg.order && !confirmDismissed && (
                     <div className="mt-3 p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-2.5">
                       <div className="flex items-start gap-2">
@@ -481,14 +840,14 @@ export function ChatView({
                       <pre className="p-2 rounded bg-white/80 border border-[#FDE68A] font-mono text-[11px] overflow-x-auto text-[#0B1B33]">
                         {JSON.stringify(msg.order, null, 2)}
                       </pre>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={async () => {
                             setDismissedConfirms((prev) => ({ ...prev, [msg.id]: true }))
                             await onConfirmOrder(msg.order!)
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-white font-semibold cursor-pointer"
+                          className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-white font-semibold cursor-pointer"
                         >
                           Confirmar e Executar
                         </button>
@@ -497,7 +856,7 @@ export function ChatView({
                           onClick={() =>
                             setDismissedConfirms((prev) => ({ ...prev, [msg.id]: true }))
                           }
-                          className="px-3 py-1.5 rounded-lg bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33] font-medium cursor-pointer"
+                          className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33] font-medium cursor-pointer"
                         >
                           Cancelar
                         </button>
@@ -505,20 +864,17 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* Progresso passo a passo ao vivo */}
                   {!isUser && steps.length > 0 && (
                     <div className="mt-3 bg-white border border-[#E4EAF3] rounded-xl p-3 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#5A6B85]">
-                        <span>Progresso em tempo real</span>
-                        <span className="font-mono tabular-nums">
-                          {steps.length} passo(s)
-                        </span>
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#5A6B85]">
+                        <span>Execução verificada passo a passo</span>
+                        <span className="font-mono tabular-nums">{steps.length} passo(s)</span>
                       </div>
-                      <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto">
                         {steps.slice(-6).map((st) => (
                           <div
                             key={`${st.step}-${st.timestamp}`}
-                            className="flex items-start justify-between gap-3 text-xs py-1 border-b border-[#F1F5F9] last:border-0"
+                            className="flex items-start justify-between gap-3 text-xs py-1.5 border-b border-[#F1F5F9] last:border-0"
                           >
                             <div className="min-w-0">
                               <span className="font-mono text-[#0A5CFF] font-semibold mr-1.5 tabular-nums">
@@ -535,11 +891,23 @@ export function ChatView({
                               )}
                             </div>
                             {st.thumbnail && (
-                              <img
-                                src={mediaUrlWithToken(st.thumbnail, token)}
-                                alt={`Passo ${st.step}`}
-                                className="w-14 h-10 object-cover rounded border border-[#E4EAF3] shrink-0"
-                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxMedia({
+                                    url: mediaUrlWithToken(st.thumbnail!, token),
+                                    name: `Passo #${st.step} — ${st.acao}`,
+                                    kind: 'image',
+                                  })
+                                }
+                                className="shrink-0 rounded-lg overflow-hidden border border-[#DCE8FF] hover:border-[#0A5CFF] cursor-pointer"
+                              >
+                                <img
+                                  src={mediaUrlWithToken(st.thumbnail, token)}
+                                  alt={`Passo ${st.step}`}
+                                  className="w-16 h-11 object-cover"
+                                />
+                              </button>
                             )}
                           </div>
                         ))}
@@ -547,7 +915,6 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* Resultado final resumido ou erro */}
                   {!isUser && linkedTask && (linkedTask.sumario || linkedTask.erro) && (
                     <div
                       className={`mt-3 rounded-xl px-3 py-2.5 text-xs border ${
@@ -566,28 +933,40 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* Prints e Vídeos renderizados INLINE */}
                   {!isUser && mediaList.length > 0 && (
                     <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {mediaList.map((m) => {
                         const src = mediaUrlWithToken(m.url, token)
                         if (m.kind === 'image') {
                           return (
-                            <button
+                            <div
                               key={m.name}
-                              type="button"
-                              onClick={() => onOpenMedia(m)}
-                              className="group block text-left rounded-xl overflow-hidden border border-[#E4EAF3] bg-white hover:border-[#0A5CFF] transition-colors cursor-pointer"
+                              className="rounded-xl overflow-hidden border border-[#E4EAF3] bg-white"
                             >
-                              <img
-                                src={src}
-                                alt={m.name}
-                                className="w-full h-40 object-cover"
-                              />
-                              <div className="px-2.5 py-1.5 text-[11px] font-mono text-[#5A6B85] truncate">
-                                {m.name}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLightboxMedia({ url: src, name: m.name, kind: 'image' })
+                                }
+                                className="block w-full text-left cursor-pointer hover:opacity-95 transition-opacity"
+                              >
+                                <img
+                                  src={src}
+                                  alt={m.name}
+                                  className="w-full h-44 object-cover"
+                                />
+                              </button>
+                              <div className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono text-[#5A6B85] truncate">{m.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMedia(m)}
+                                  className="text-[#0A5CFF] font-semibold hover:underline shrink-0 cursor-pointer"
+                                >
+                                  Galeria
+                                </button>
                               </div>
-                            </button>
+                            </div>
                           )
                         }
                         if (m.kind === 'video') {
@@ -601,10 +980,19 @@ export function ChatView({
                                 controls
                                 playsInline
                                 preload="metadata"
-                                className="w-full h-40 bg-[#0B1B33]"
+                                className="w-full h-44 bg-[#0B1B33]"
                               />
-                              <div className="px-2.5 py-1.5 text-[11px] font-mono text-[#5A6B85] truncate">
-                                {m.name}
+                              <div className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono text-[#5A6B85] truncate">{m.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxMedia({ url: src, name: m.name, kind: 'video' })
+                                  }
+                                  className="text-[#0A5CFF] font-semibold hover:underline shrink-0 cursor-pointer"
+                                >
+                                  Expandir
+                                </button>
                               </div>
                             </div>
                           )
@@ -614,13 +1002,12 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* Botão de cancelar em execução */}
                   {!isUser && isRunning && msg.task_id && (
                     <div className="mt-3">
                       <button
                         type="button"
                         onClick={() => onCancelTask(msg.task_id!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] cursor-pointer"
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] cursor-pointer"
                       >
                         <Square className="w-3 h-3 fill-current" />
                         Parar tarefa em andamento
@@ -635,9 +1022,8 @@ export function ChatView({
         <div ref={endRef} />
       </div>
 
-      {/* Aviso de confirmação de segurança por voz */}
       {pendingVoiceConfirm && (
-        <div className="mx-4 mb-2 p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-3">
+        <div className="mx-3 sm:mx-4 mb-2 p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
             <div className="min-w-0">
@@ -654,7 +1040,7 @@ export function ChatView({
             <button
               type="button"
               onClick={() => void handleFinalTranscript(pendingVoiceConfirm.text, true)}
-              className="px-3 py-1.5 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-white font-semibold cursor-pointer"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0A5CFF] hover:bg-[#0047E0] text-white font-semibold cursor-pointer"
             >
               Confirmar e Executar
             </button>
@@ -664,7 +1050,7 @@ export function ChatView({
                 setInput(pendingVoiceConfirm.text)
                 setPendingVoiceConfirm(null)
               }}
-              className="px-3 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#78350F] font-medium cursor-pointer"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#78350F] font-medium cursor-pointer"
             >
               Editar / Cancelar
             </button>
@@ -672,32 +1058,36 @@ export function ChatView({
         </div>
       )}
 
-      {/* Feedback de gravação / transcrição / erro de voz */}
       {(listening || transcribing || voiceError) && (
-        <div className="px-4 py-1.5 border-t border-[#E4EAF3] bg-[#EEF4FF]/60 flex items-center justify-between text-xs">
+        <div className="px-4 py-2 border-t border-[#E4EAF3] bg-[#EEF4FF]/70 flex items-center justify-between text-xs">
           {listening ? (
-            <div className="flex items-center gap-2 text-[#0047E0] font-medium">
-              <span className="inline-flex items-end gap-0.5 h-3.5" aria-hidden="true">
-                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-2" />
-                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-3.5" />
-                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-2.5" />
-                <span className="w-1 bg-[#0A5CFF] rounded-full animate-pulse h-3" />
-              </span>
-              Ouvindo comando de voz em português... clique no microfone para parar.
-            </div>
+            <span className="text-[#0047E0] font-semibold">
+              Gravando comando de voz (pt-BR)... toque no microfone para concluir.
+            </span>
           ) : transcribing ? (
-            <span className="text-[#0047E0] font-medium">Transcrevendo áudio no servidor...</span>
+            <span className="text-[#0047E0] font-semibold">Transcrevendo áudio no servidor...</span>
           ) : (
             <span className="text-[#DC2626]">{voiceError}</span>
           )}
         </div>
       )}
 
-      {/* Caixa de envio + Microfone */}
+      {/* Barra de entrada com alvos >= 44px e atalho direto de Print */}
       <form
         onSubmit={submitText}
-        className="p-4 border-t border-[#E4EAF3] bg-[#F8FAFF] flex items-end gap-2.5"
+        className="p-2.5 sm:p-3.5 border-t border-[#E4EAF3] bg-[#F8FAFF] flex items-end gap-2"
       >
+        <button
+          type="button"
+          onClick={() => void handleQuickSnapshot()}
+          disabled={capturingPrint}
+          aria-label="Tirar print da tela do PC"
+          title="Tirar print instantâneo"
+          className="h-11 w-11 rounded-xl flex items-center justify-center shrink-0 border bg-white border-[#DCE8FF] text-[#0A5CFF] hover:bg-[#EEF4FF] disabled:opacity-50 transition-colors cursor-pointer"
+        >
+          <Camera className="w-4 h-4" />
+        </button>
+
         <button
           type="button"
           onClick={toggleVoiceCapture}
@@ -714,7 +1104,7 @@ export function ChatView({
         </button>
 
         <textarea
-          rows={2}
+          rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -723,19 +1113,87 @@ export function ChatView({
               void submitText(e)
             }
           }}
-          placeholder="Descreva ou fale a tarefa para o Climo executar no seu PC..."
-          className="flex-1 resize-none bg-white border border-[#DCE8FF] rounded-xl px-3.5 py-2.5 text-sm text-[#0B1B33] focus:outline-none focus:border-[#0A5CFF] focus:ring-2 focus:ring-[#0A5CFF]/20"
+          placeholder="Converse com o Climo ou peça uma ação..."
+          className="flex-1 min-h-[44px] max-h-28 resize-none bg-white border border-[#DCE8FF] rounded-xl px-3.5 py-2.5 text-sm text-[#0B1B33] focus:outline-none focus:border-[#0A5CFF] focus:ring-2 focus:ring-[#0A5CFF]/20"
         />
+
         <button
           type="submit"
           disabled={sending || !input.trim()}
+          aria-label="Enviar mensagem"
           className="h-11 px-4 rounded-xl bg-[#0A5CFF] hover:bg-[#0047E0] disabled:opacity-50 text-white font-semibold text-sm flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer whitespace-nowrap"
         >
           <ArrowUp className="w-4 h-4" />
-          {sending ? 'Enviando...' : 'Enviar'}
+          <span className="hidden sm:inline">{sending ? 'Enviando...' : 'Enviar'}</span>
         </button>
       </form>
+
+      {/* Modal Lightbox de Print / Vídeo */}
+      {lightboxMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxMedia.name}
+          className="fixed inset-0 z-50 bg-[#0B1B33]/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div
+            className="w-full max-w-4xl bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[#E4EAF3] flex items-center justify-between gap-3">
+              <span className="font-mono text-xs sm:text-sm font-semibold text-[#0B1B33] truncate">
+                {lightboxMedia.name}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={lightboxMedia.url}
+                  download={lightboxMedia.name}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#DCE8FF] bg-[#F8FAFF] hover:bg-[#EEF4FF] text-xs font-semibold text-[#0A5CFF] inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Baixar
+                </a>
+                <a
+                  href={lightboxMedia.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E4EAF3] text-xs font-semibold text-[#5A6B85] hover:text-[#0B1B33] inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Abrir
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxMedia(null)}
+                  aria-label="Fechar visualizador"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-[#F4F7FC] text-[#5A6B85] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-[#0B1B33] flex items-center justify-center p-2 sm:p-4 max-h-[80vh]">
+              {lightboxMedia.kind === 'video' ? (
+                <video
+                  src={lightboxMedia.url}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-[72vh] w-full"
+                />
+              ) : (
+                <img
+                  src={lightboxMedia.url}
+                  alt={lightboxMedia.name}
+                  className="max-h-[72vh] w-auto object-contain rounded-lg"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
-

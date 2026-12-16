@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type WheelEvent } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   Camera,
   CheckCircle2,
   Clapperboard,
@@ -13,7 +15,7 @@ import {
   ShieldAlert,
   Unlock,
 } from 'lucide-react'
-import { controlApi } from '../api'
+import { controlApi, getWsUrl } from '../api'
 import type { MediaArtifact, ShieldState, StreamFrameMeta, StreamStatus, StreamTelemetry } from '../types'
 
 interface LiveStreamViewProps {
@@ -44,6 +46,7 @@ export function LiveStreamView({
   const [lastSavedMedia, setLastSavedMedia] = useState<MediaArtifact | null>(null)
   const [remoteText, setRemoteText] = useState('')
   const [actualFps, setActualFps] = useState<number>(0)
+  const [touchMode, setTouchMode] = useState<'click' | 'double_click' | 'right_click'>('click')
 
   const wsRef = useRef<WebSocket | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
@@ -66,7 +69,6 @@ export function LiveStreamView({
     void refreshStatus()
   }, [refreshStatus])
 
-  // Limpa ObjectURL ao desmontar
   useEffect(() => {
     return () => {
       if (prevUrlRef.current) {
@@ -76,7 +78,6 @@ export function LiveStreamView({
     }
   }, [])
 
-  // Conexão WebSocket /ws/stream (frames binários + metadados + controle remoto)
   useEffect(() => {
     if (!token || paused) {
       setWsState('paused')
@@ -91,8 +92,7 @@ export function LiveStreamView({
     const connect = () => {
       if (!active) return
       setWsState('connecting')
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const wsUrl = `${proto}//${window.location.host}/ws/stream?token=${encodeURIComponent(token)}`
+      const wsUrl = getWsUrl('/ws/stream', token)
       const ws = new WebSocket(wsUrl)
       ws.binaryType = 'arraybuffer'
       wsRef.current = ws
@@ -129,7 +129,7 @@ export function LiveStreamView({
               setErrorMsg(msg.erro)
             }
           } catch {
-            // ignora pacotes malformados
+            // ignore malformed packet
           }
           return
         }
@@ -235,7 +235,13 @@ export function LiveStreamView({
     if (!status?.remote_control_enabled) return
     const coords = calcNormalizedXY(e)
     if (!coords) return
-    void dispatchInput({ action: 'click', ...coords, button: 'left' })
+    if (touchMode === 'double_click') {
+      void dispatchInput({ action: 'double_click', ...coords })
+    } else if (touchMode === 'right_click') {
+      void dispatchInput({ action: 'right_click', ...coords })
+    } else {
+      void dispatchInput({ action: 'click', ...coords, button: 'left' })
+    }
   }
 
   const handleStageDoubleClick = (e: MouseEvent<HTMLImageElement>) => {
@@ -329,22 +335,22 @@ export function LiveStreamView({
 
   return (
     <div className="space-y-4">
-      {/* Barra superior de controle e telemetria do stream */}
-      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#EEF4FF] border border-[#DCE8FF] flex items-center justify-center text-[#0A5CFF]">
+      {/* Barra superior de controle e telemetria */}
+      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#EEF4FF] border border-[#DCE8FF] flex items-center justify-center text-[#0A5CFF] shrink-0">
             <Monitor className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-base font-bold text-[#0B1B33]">Tela ao Vivo & Controle Remoto</h2>
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono font-semibold ${
                   wsState === 'live'
-                    ? 'bg-[#DCFCE7] text-[#15803D]'
+                    ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D]'
                     : wsState === 'paused'
-                      ? 'bg-[#F1F5F9] text-[#5A6B85]'
-                      : 'bg-[#FEF3C7] text-[#B45309]'
+                      ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#5A6B85]'
+                      : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
                 }`}
               >
                 <Radio className="w-3 h-3" />
@@ -357,19 +363,19 @@ export function LiveStreamView({
                       : 'RECONECTANDO'}
               </span>
             </div>
-            <p className="text-xs text-[#5A6B85] font-mono tabular-nums mt-0.5">
-              Motor: {status?.backend || 'auto'} · FPS real: {actualFps}/{status?.fps || 12} · Latência:{' '}
-              {(meta?.capture_ms ?? status?.last_capture_ms ?? 0).toFixed(1)} ms · Pulos delta zero:{' '}
+            <p className="text-xs text-[#5A6B85] font-mono tabular-nums mt-1">
+              {status?.backend || 'auto'} · {actualFps}/{status?.fps || 12} FPS ·{' '}
+              {(meta?.capture_ms ?? status?.last_capture_ms ?? 0).toFixed(1)} ms · Pulos:{' '}
               {meta?.frames_skipped ?? status?.frames_skipped ?? 0}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            className="px-3 py-2 rounded-xl border border-[#DCE8FF] bg-[#F8FAFF] hover:bg-[#EEF4FF] text-xs font-semibold text-[#0B1B33] inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#DCE8FF] bg-[#F8FAFF] hover:bg-[#EEF4FF] text-xs font-semibold text-[#0B1B33] inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             {paused ? <Play className="w-3.5 h-3.5 text-[#0A5CFF]" /> : <Pause className="w-3.5 h-3.5 text-[#0A5CFF]" />}
             {paused ? 'Retomar Stream' : 'Pausar'}
@@ -379,17 +385,17 @@ export function LiveStreamView({
             type="button"
             disabled={capturingPrint}
             onClick={() => void handleSnapshot()}
-            className="px-3 py-2 rounded-xl border border-[#DCE8FF] bg-white hover:bg-[#EEF4FF] disabled:opacity-50 text-xs font-semibold text-[#0B1B33] inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#DCE8FF] bg-white hover:bg-[#EEF4FF] disabled:opacity-50 text-xs font-semibold text-[#0B1B33] inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Camera className="w-3.5 h-3.5 text-[#0A5CFF]" />
-            {capturingPrint ? 'Capturando...' : 'Capturar Print Instantâneo'}
+            {capturingPrint ? 'Capturando...' : 'Print Instantâneo'}
           </button>
 
           <button
             type="button"
             disabled={recordingClip}
             onClick={() => void handleClip()}
-            className="px-3 py-2 rounded-xl bg-[#0A5CFF] hover:bg-[#0047E0] disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0A5CFF] hover:bg-[#0047E0] disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Clapperboard className="w-3.5 h-3.5" />
             {recordingClip ? 'Gravando 5s...' : 'Gravar Clipe (5s)'}
@@ -397,8 +403,8 @@ export function LiveStreamView({
         </div>
       </div>
 
-      {/* Controles de Monitor, Qualidade e Toggle de Controle Remoto */}
-      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+      {/* Controles de Monitor, FPS, Escala e Controle Remoto */}
+      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         <div>
           <label htmlFor="stream-monitor" className="block text-xs font-medium text-[#5A6B85] mb-1">
             Monitor
@@ -407,7 +413,7 @@ export function LiveStreamView({
             id="stream-monitor"
             value={status?.monitor_index ?? 1}
             onChange={(e) => void updateStreamConfig({ monitor_index: Number(e.target.value) })}
-            className="w-full text-xs font-medium text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
+            className="w-full min-h-[42px] text-xs font-semibold text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
           >
             {(status?.monitors || [{ index: 1, label: 'Monitor 1 (Principal)' }]).map((m) => (
               <option key={m.index} value={m.index}>
@@ -425,7 +431,7 @@ export function LiveStreamView({
             id="stream-fps"
             value={status?.fps ?? 12}
             onChange={(e) => void updateStreamConfig({ fps: Number(e.target.value) })}
-            className="w-full text-xs font-medium text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
+            className="w-full min-h-[42px] text-xs font-semibold text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
           >
             {[5, 10, 12, 15, 24, 30].map((val) => (
               <option key={val} value={val}>
@@ -443,7 +449,7 @@ export function LiveStreamView({
             id="stream-scale"
             value={status?.scale ?? 0.75}
             onChange={(e) => void updateStreamConfig({ scale: Number(e.target.value) })}
-            className="w-full text-xs font-medium text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
+            className="w-full min-h-[42px] text-xs font-semibold text-[#0B1B33] bg-[#F8FAFF] border border-[#DCE8FF] rounded-xl px-3 py-2 focus:outline-none focus:border-[#0A5CFF]"
           >
             <option value={0.5}>50% (Economia móvel)</option>
             <option value={0.75}>75% (Equilibrado)</option>
@@ -451,7 +457,7 @@ export function LiveStreamView({
           </select>
         </div>
 
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border border-[#DCE8FF] bg-[#F8FAFF]">
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2 min-h-[54px] rounded-xl border border-[#DCE8FF] bg-[#F8FAFF]">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-[#0B1B33] flex items-center gap-1.5">
               {status?.remote_control_enabled ? (
@@ -459,14 +465,14 @@ export function LiveStreamView({
               ) : (
                 <Lock className="w-3.5 h-3.5 text-[#5A6B85]" />
               )}
-              Permitir Controle Remoto
+              Controle Remoto
             </div>
             <div className="text-[11px] text-[#5A6B85] truncate">
               {remoteBlocked
-                ? 'Bloqueado pelo modo restrito/Shield'
+                ? 'Bloqueado (Restrito/Shield)'
                 : status?.remote_control_enabled
-                  ? 'Cliques e teclado ativos no player'
-                  : 'Somente visualização (seguro)'}
+                  ? 'Mouse e teclado ativos'
+                  : 'Somente visualização'}
             </div>
           </div>
           <button
@@ -479,7 +485,7 @@ export function LiveStreamView({
                 remote_control_enabled: !status?.remote_control_enabled,
               })
             }
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
               status?.remote_control_enabled
                 ? 'bg-[#D97706] text-white'
                 : 'bg-white border border-[#DCE8FF] text-[#0B1B33] hover:bg-[#EEF4FF]'
@@ -490,15 +496,59 @@ export function LiveStreamView({
         </div>
       </div>
 
-      {/* Avisos de segurança, sucesso ou erro */}
+      {/* Barra interativa para controle remoto e toque móvel */}
       {status?.remote_control_enabled && !remoteBlocked && (
-        <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#92400E]">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0" />
-            <span>
-              <strong>Controle remoto interativo ligado:</strong> clique, duplo clique, botão direito e scroll na imagem abaixo operam o desktop real.
-            </span>
+        <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl p-3.5 space-y-3 text-xs text-[#92400E]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0" />
+              <span>
+                <strong>Modo toque/mouse ativo:</strong> escolha o tipo de clique abaixo e toque na tela.
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['click', 'Clique'],
+                  ['double_click', 'Duplo Clique'],
+                  ['right_click', 'Botão Direito'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setTouchMode(mode)}
+                  className={`min-h-[36px] px-2.5 py-1 rounded-lg font-semibold border cursor-pointer ${
+                    touchMode === mode
+                      ? 'bg-[#D97706] border-[#D97706] text-white'
+                      : 'bg-white border-[#FDE68A] text-[#78350F]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => void dispatchInput({ action: 'scroll', nx: 0.5, ny: 0.5, delta_y: 260 })}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] inline-flex items-center gap-1 cursor-pointer"
+                title="Rolar para cima"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                Rolar
+              </button>
+              <button
+                type="button"
+                onClick={() => void dispatchInput({ action: 'scroll', nx: 0.5, ny: 0.5, delta_y: -260 })}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] inline-flex items-center gap-1 cursor-pointer"
+                title="Rolar para baixo"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+                Rolar
+              </button>
+            </div>
           </div>
+
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -507,35 +557,42 @@ export function LiveStreamView({
               setRemoteText('')
               void dispatchInput({ action: 'type', text: txt })
             }}
-            className="flex items-center gap-1.5"
+            className="flex flex-wrap items-center gap-2"
           >
-            <Keyboard className="w-3.5 h-3.5 text-[#D97706]" />
+            <Keyboard className="w-4 h-4 text-[#D97706] shrink-0" />
             <input
               type="text"
               value={remoteText}
               onChange={(e) => setRemoteText(e.target.value)}
-              placeholder="Digitar no PC remoto..."
-              className="px-2.5 py-1 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] text-xs focus:outline-none focus:border-[#0A5CFF]"
+              placeholder="Digitar texto no PC remoto..."
+              className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] text-xs focus:outline-none focus:border-[#0A5CFF]"
             />
             <button
               type="submit"
-              className="px-2.5 py-1 rounded-lg bg-[#0A5CFF] text-white font-semibold cursor-pointer"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0A5CFF] text-white font-semibold cursor-pointer"
             >
-              Enviar
+              Enviar texto
             </button>
             <button
               type="button"
               onClick={() => void dispatchInput({ action: 'key', key: 'enter' })}
-              className="px-2 py-1 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] font-mono cursor-pointer"
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] font-mono cursor-pointer"
             >
               Enter
+            </button>
+            <button
+              type="button"
+              onClick={() => void dispatchInput({ action: 'key', key: 'escape' })}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white border border-[#FDE68A] text-[#0B1B33] font-mono cursor-pointer"
+            >
+              Esc
             </button>
           </form>
         </div>
       )}
 
       {notice && (
-        <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[#065F46]">
+        <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#065F46]">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
             <span>{notice}</span>
@@ -544,7 +601,7 @@ export function LiveStreamView({
             <button
               type="button"
               onClick={() => onOpenMedia(lastSavedMedia)}
-              className="px-2.5 py-1 rounded-lg bg-white border border-[#A7F3D0] font-semibold text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
+              className="min-h-[36px] px-3 py-1 rounded-lg bg-white border border-[#A7F3D0] font-semibold text-[#065F46] hover:bg-[#D1FAE5] cursor-pointer"
             >
               Abrir na Galeria
             </button>
@@ -558,9 +615,9 @@ export function LiveStreamView({
         </div>
       )}
 
-      {/* Palco do Stream ao Vivo + Overlay leve de telemetria */}
-      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-3 sm:p-4">
-        <div className="relative w-full min-h-[420px] rounded-xl bg-[#0B1B33] overflow-hidden flex items-center justify-center border border-[#DCE8FF]">
+      {/* Palco do Stream ao Vivo */}
+      <div className="bg-white border border-[#E4EAF3] rounded-2xl p-2.5 sm:p-4">
+        <div className="relative w-full min-h-[260px] sm:min-h-[420px] rounded-xl bg-[#0B1B33] overflow-hidden flex items-center justify-center border border-[#DCE8FF]">
           {frameUrl ? (
             <div className="relative inline-block max-w-full max-h-[72vh]">
               <img
@@ -578,7 +635,6 @@ export function LiveStreamView({
                 }`}
               />
 
-              {/* Overlay das caixas SoM ativas */}
               {activeMonitor &&
                 (telemetry?.som_boxes || []).map((box, idx) => {
                   const leftPct = ((box.x - activeMonitor.left) / Math.max(1, activeMonitor.width)) * 100
@@ -606,7 +662,6 @@ export function LiveStreamView({
                   )
                 })}
 
-              {/* Overlay do cursor do Climo */}
               {cursorOverlayPos && (
                 <div
                   style={{
@@ -623,18 +678,17 @@ export function LiveStreamView({
               )}
             </div>
           ) : (
-            <div className="text-center p-8 text-white/80 max-w-md">
+            <div className="text-center p-6 sm:p-8 text-white/80 max-w-md">
               <Monitor className="w-10 h-10 mx-auto mb-3 text-[#2F7DFF]" />
               <div className="text-sm font-semibold">
                 {paused ? 'Transmissão pausada pelo usuário' : 'Aguardando primeiro quadro da tela...'}
               </div>
               <p className="text-xs text-white/60 mt-1">
-                O stream consome largura mínima pulando quadros idênticos automaticamente.
+                Quadros idênticos são pulados automaticamente para economizar banda.
               </p>
             </div>
           )}
 
-          {/* Badge de tarefa/passo em execução sobreposto */}
           {telemetry?.active_task_id && (telemetry.active_step || telemetry.active_action) && (
             <div className="pointer-events-none absolute top-3 left-3 max-w-md bg-white/95 backdrop-blur border border-[#DCE8FF] rounded-xl px-3 py-1.5 shadow-sm text-xs text-[#0B1B33]">
               <span className="font-mono font-semibold text-[#0A5CFF] mr-1.5">

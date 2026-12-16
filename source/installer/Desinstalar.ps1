@@ -128,10 +128,11 @@ if (-not $SemRegistro) {
 # --- 4) arquivos da aplicacao ----------------------------------------------
 $arquivos = @(
     "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
+    "control_server.py", "desktop_app.py",
     "requirements.txt", "pyproject.toml", "README.md",
     "models_config.py", "skills_rapidas.py", ".env.example"
 )
-$pastas = @("autoagent", "exemplos", "docs", "installer")
+$pastas = @("autoagent", "exemplos", "docs", "installer", "control-ui", "msix")
 
 foreach ($arquivo in $arquivos) {
     $caminho = Join-Path $Destino $arquivo

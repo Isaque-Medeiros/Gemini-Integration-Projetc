@@ -65,27 +65,26 @@ export function TimelineView({
 
   return (
     <div className="space-y-4">
-      {/* Telemetria consolidada (linha única com números tabulares) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-[#E4EAF3] rounded-xl p-4">
+      <div className="bg-white border border-[#E4EAF3] rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E4EAF3]">
+        <div className="p-4">
           <div className="text-xs font-medium text-[#5A6B85]">Tarefas registradas</div>
           <div className="mt-1 text-2xl font-bold text-[#0B1B33] font-mono tabular-nums">
             {tasks.length}
           </div>
         </div>
-        <div className="bg-white border border-[#E4EAF3] rounded-xl p-4">
+        <div className="p-4">
           <div className="text-xs font-medium text-[#5A6B85]">Em execução agora</div>
           <div className="mt-1 text-2xl font-bold text-[#0A5CFF] font-mono tabular-nums">
             {totals.active}
           </div>
         </div>
-        <div className="bg-white border border-[#E4EAF3] rounded-xl p-4">
+        <div className="p-4">
           <div className="text-xs font-medium text-[#5A6B85]">Tokens gastos</div>
           <div className="mt-1 text-2xl font-bold text-[#0B1B33] font-mono tabular-nums">
             {totals.spent.toLocaleString('pt-BR')}
           </div>
         </div>
-        <div className="bg-[#EEF4FF] border border-[#DCE8FF] rounded-xl p-4">
+        <div className="p-4 bg-[#EEF4FF]/60">
           <div className="text-xs font-medium text-[#0047E0]">Tokens economizados</div>
           <div className="mt-1 text-2xl font-bold text-[#0335C0] font-mono tabular-nums">
             {totals.saved.toLocaleString('pt-BR')}{' '}
@@ -94,7 +93,6 @@ export function TimelineView({
         </div>
       </div>
 
-      {/* Filtros e grade principal */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden flex flex-col">
           <div className="p-3.5 border-b border-[#E4EAF3] space-y-2.5 bg-[#F8FAFF]">
@@ -105,7 +103,7 @@ export function TimelineView({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Buscar por ID, motor ou resumo..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-lg focus:outline-none focus:border-[#0A5CFF]"
+                className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-xl focus:outline-none focus:border-[#0A5CFF]"
               />
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -121,7 +119,7 @@ export function TimelineView({
                   key={key}
                   type="button"
                   onClick={() => setFilter(key)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     filter === key
                       ? 'bg-[#0A5CFF] text-white'
                       : 'bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33]'
@@ -133,7 +131,7 @@ export function TimelineView({
             </div>
           </div>
 
-          <div className="divide-y divide-[#E4EAF3] max-h-[540px] overflow-y-auto">
+          <div className="divide-y divide-[#E4EAF3] max-h-[420px] lg:max-h-[540px] overflow-y-auto">
             {filtered.length === 0 ? (
               <div className="p-8 text-center text-sm text-[#5A6B85]">
                 Nenhuma execução encontrada para este filtro.
@@ -147,7 +145,7 @@ export function TimelineView({
                     key={task.id}
                     type="button"
                     onClick={() => onSelectTask(task.id)}
-                    className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                    className={`w-full min-h-[60px] text-left px-4 py-3 transition-colors cursor-pointer ${
                       isSelected ? 'bg-[#EEF4FF]' : 'hover:bg-[#F8FAFF]'
                     }`}
                   >
@@ -185,16 +183,15 @@ export function TimelineView({
           </div>
         </div>
 
-        {/* Detalhe da tarefa */}
-        <div className="lg:col-span-7 bg-white border border-[#E4EAF3] rounded-2xl p-5">
+        <div className="lg:col-span-7 bg-white border border-[#E4EAF3] rounded-2xl p-4 sm:p-5">
           {!selected ? (
-            <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center text-[#5A6B85]">
+            <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center text-[#5A6B85]">
               <Activity className="w-8 h-8 text-[#0A5CFF] mb-2 opacity-75" />
               <div className="text-sm font-medium text-[#0B1B33]">
-                Selecione uma execução na lista ao lado
+                Selecione uma execução na lista
               </div>
               <p className="text-xs mt-1">
-                Você verá passos ao vivo, motor usado, consumo de tokens e artefatos gerados.
+                Você verá passos ao vivo, motor usado, consumo de tokens e logs.
               </p>
             </div>
           ) : (
@@ -233,7 +230,7 @@ export function TimelineView({
                   <button
                     type="button"
                     onClick={() => onCancelTask(selected.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-xs font-semibold text-[#DC2626] cursor-pointer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] text-xs font-semibold text-[#DC2626] cursor-pointer"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     Parar Tarefa
@@ -241,7 +238,6 @@ export function TimelineView({
                 )}
               </div>
 
-              {/* Passos ao vivo */}
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5A6B85] mb-2">
                   Linha do tempo de passos
@@ -284,7 +280,6 @@ export function TimelineView({
                 )}
               </div>
 
-              {/* Saída / Logs */}
               {(selected.erro || selected.detalhes || selected.sumario) && (
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5A6B85] mb-2">

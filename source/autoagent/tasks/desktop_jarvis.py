@@ -588,12 +588,170 @@ def gerar_pontos_forma(
                 saida.append((int(round(bx)), int(round(by))))
         return saida
 
+    if nome == "elipse":
+        rx_e = max(14.0, w * 0.42)
+        ry_e = max(10.0, h * 0.34)
+        n = 28
+        vertices = [
+            [cx + rx_e * math.cos(2 * math.pi * i / n), cy + ry_e * math.sin(2 * math.pi * i / n)]
+            for i in range(n + 1)
+        ]
+        return [(int(round(px)), int(round(py))) for px, py in vertices]
+
     if nome == "triangulo":
         vertices = [[cx, y0], [x0 + w, y0 + h], [x0, y0 + h], [cx, y0]]
         return interpolar_trajetoria(vertices, passos_por_segmento=5)
 
     # padrão: linha
     return interpolar_trajetoria([[x0, y0 + h * 0.5], [x0 + w, y0 + h * 0.5]], passos_por_segmento=8)
+
+
+def detectar_canvas_desenho(
+    img_bytes: bytes | None,
+    regiao: Mapping[str, Any] | Sequence[int | float] | None = None,
+) -> dict[str, Any]:
+    """Detecta a área útil (folha clara) dentro de Paint/Krita/canvas.
+
+    Devolve ``{"left", "top", "width", "height", "detected"}`` em coordenadas
+    absolutas de tela. Quando não há imagem ou PIL/numpy indisponível, usa um
+    recorte seguro (pulando a barra superior de ferramentas).
+    """
+    if isinstance(regiao, Mapping):
+        rx = int(round(float(regiao.get("left", regiao.get("x", 0)))))
+        ry = int(round(float(regiao.get("top", regiao.get("y", 0)))))
+        rw = max(80, int(round(float(regiao.get("width", 1280)))))
+        rh = max(80, int(round(float(regiao.get("height", 720)))))
+    elif isinstance(regiao, (list, tuple)) and len(regiao) >= 4:
+        rx, ry, rw, rh = (int(round(float(regiao[i]))) for i in range(4))
+        rw = max(80, rw)
+        rh = max(80, rh)
+    else:
+        rx, ry, rw, rh = 0, 0, 1280, 720
+
+    fallback = {
+        "left": rx + max(16, int(rw * 0.05)),
+        "top": ry + max(60, int(rh * 0.24)),
+        "width": max(40, int(rw * 0.90)),
+        "height": max(40, int(rh * 0.68)),
+        "detected": False,
+    }
+
+    if not img_bytes:
+        return fallback
+
+    try:
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            rgb = im.convert("RGB")
+            iw, ih = rgb.size
+            if iw < 40 or ih < 40:
+                return fallback
+            arr = np.asarray(rgb, dtype=np.uint8)
+
+        # Ignora os primeiros 14% superiores (ribbon/menus) e 4% inferiores (status)
+        top_cut = min(ih - 10, max(0, int(ih * 0.14)))
+        bot_cut = max(top_cut + 10, int(ih * 0.95))
+        sub = arr[top_cut:bot_cut, :, :]
+        # Pixels claros e pouco saturados (papel branco / cinza muito claro)
+        branco = (sub[:, :, 0] >= 232) & (sub[:, :, 1] >= 232) & (sub[:, :, 2] >= 232)
+        if not np.any(branco):
+            return fallback
+
+        row_frac = branco.mean(axis=1)
+        col_frac = branco.mean(axis=0)
+        ys = np.where(row_frac >= 0.25)[0]
+        xs = np.where(col_frac >= 0.20)[0]
+        if len(ys) < 10 or len(xs) < 10:
+            return fallback
+
+        y1 = int(ys[0]) + top_cut
+        y2 = int(ys[-1]) + top_cut
+        x1 = int(xs[0])
+        x2 = int(xs[-1])
+
+        scale_x = rw / float(iw)
+        scale_y = rh / float(ih)
+        cw = int(round((x2 - x1 + 1) * scale_x))
+        ch = int(round((y2 - y1 + 1) * scale_y))
+        if cw < rw * 0.20 or ch < rh * 0.20:
+            return fallback
+
+        pad_x = max(8, int(cw * 0.04))
+        pad_y = max(8, int(ch * 0.04))
+        return {
+            "left": rx + int(round(x1 * scale_x)) + pad_x,
+            "top": ry + int(round(y1 * scale_y)) + pad_y,
+            "width": max(40, cw - 2 * pad_x),
+            "height": max(40, ch - 2 * pad_y),
+            "detected": True,
+        }
+    except Exception:  # noqa: BLE001
+        return fallback
+
+
+def _mapear_ponto_canvas(
+    x: float | int,
+    y: float | int,
+    canvas_rect: Mapping[str, Any],
+) -> tuple[int, int]:
+    """Converte coordenada normalizada ``0..1000`` dentro do canvas para pixel absoluto."""
+    cl = float(canvas_rect.get("left", 0))
+    ct = float(canvas_rect.get("top", 0))
+    cw = max(1.0, float(canvas_rect.get("width", 100)))
+    ch = max(1.0, float(canvas_rect.get("height", 100)))
+    nx = max(0.0, min(1000.0, float(x))) / 1000.0
+    ny = max(0.0, min(1000.0, float(y))) / 1000.0
+    return int(round(cl + nx * (cw - 1.0))), int(round(ct + ny * (ch - 1.0)))
+
+
+def _expandir_forma_canvas(spec: Mapping[str, Any]) -> list[list[float]]:
+    """Expande especificação geométrica (circulo/elipse/retangulo/triangulo/arco) em 0..1000."""
+    forma = str(spec.get("forma") or spec.get("tipo_forma") or "circulo").strip().lower()
+    cx = float(spec.get("cx", 500))
+    cy = float(spec.get("cy", 500))
+    if forma in {"circulo", "circle"}:
+        r = max(5.0, float(spec.get("r", 120)))
+        n = int(spec.get("segmentos") or 24)
+        return [
+            [cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)]
+            for i in range(n + 1)
+        ]
+    if forma in {"elipse", "ellipse", "oval"}:
+        rx_f = max(5.0, float(spec.get("rx", spec.get("w", 160))))
+        ry_f = max(5.0, float(spec.get("ry", spec.get("h", 100))))
+        n = int(spec.get("segmentos") or 24)
+        return [
+            [cx + rx_f * math.cos(2 * math.pi * i / n), cy + ry_f * math.sin(2 * math.pi * i / n)]
+            for i in range(n + 1)
+        ]
+    if forma in {"arco", "arc"}:
+        rx_f = max(5.0, float(spec.get("rx", spec.get("r", 100))))
+        ry_f = max(5.0, float(spec.get("ry", spec.get("r", 100))))
+        ang0 = math.radians(float(spec.get("inicio_graus", 0)))
+        ang1 = math.radians(float(spec.get("fim_graus", 180)))
+        n = max(6, int(spec.get("segmentos") or 16))
+        return [
+            [
+                cx + rx_f * math.cos(ang0 + (ang1 - ang0) * (i / n)),
+                cy + ry_f * math.sin(ang0 + (ang1 - ang0) * (i / n)),
+            ]
+            for i in range(n + 1)
+        ]
+    if forma in {"retangulo", "rect"}:
+        x = float(spec.get("x", cx - 100))
+        y = float(spec.get("y", cy - 80))
+        w = float(spec.get("w", spec.get("width", 200)))
+        h = float(spec.get("h", spec.get("height", 160)))
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+    if forma in {"triangulo", "triangle"}:
+        x = float(spec.get("x", cx - 80))
+        y = float(spec.get("y", cy - 80))
+        w = float(spec.get("w", 160))
+        h = float(spec.get("h", 160))
+        return [[x + w * 0.5, y], [x + w, y + h], [x, y + h], [x + w * 0.5, y]]
+    return [[cx - 80, cy], [cx + 80, cy]]
 
 
 def verificar_pos_condicao(
@@ -659,12 +817,12 @@ def verificar_pos_condicao(
 _SISTEMA = """Você opera um Windows real com percepção multimodal (UIA + Set-of-Marks VLM + OCR).
 
 Responda APENAS com JSON:
-{"motivo":"frase curta","acao":"click_text|click_xy|double_click_xy|right_click_xy|hover_xy|draw_path|type|hotkey|press|scroll|drag|mover|open_app|close_app|create_folder|navigate|focus_window|fullscreen|lock_workstation|wait|ocr|screenshot|clicar_primeiro_video|objetivo_concluido|done","texto":"","campo":"","pasta":"","x":0,"y":0,"som_id":0,"pontos":[],"forma":"","teclas":[],"segundos":1.5,"url":"","janela":"","enviar":false,"modo_bloqueio":"windows","resposta":""}
+{"motivo":"frase curta","acao":"click_text|click_xy|double_click_xy|right_click_xy|hover_xy|draw_path|type|hotkey|press|scroll|drag|mover|open_app|close_app|create_folder|navigate|focus_window|fullscreen|lock_workstation|wait|ocr|screenshot|clicar_primeiro_video|objetivo_concluido|done","texto":"","campo":"","pasta":"","x":0,"y":0,"som_id":0,"pontos":[],"strokes":[],"coord_mode":"screen","forma":"","teclas":[],"segundos":1.5,"url":"","janela":"","enviar":false,"modo_bloqueio":"windows","resposta":""}
 
 HIERARQUIA DE CUSTO (sempre prefira o menor nível que resolve):
 - Nível 1 (Instantâneo / Win32 & Atalhos): hotkey (Win+L, Win+D, Ctrl+L, Ctrl+F, Ctrl+V, Alt+F4), navigate, open_app, close_app, lock_workstation. Nunca clique passo a passo quando um atalho ou URL resolve direto.
 - Nível 2 (UIA Semântico): "type" com "campo" (ou click_text pelo nome EXATO do controle listado).
-- Nível 3 (Visão SoM + Desenho): quando receber imagem anotada com caixas [id] (MAPA VISUAL SET-OF-MARKS), prefira passar "som_id": <id> em click_xy/double_click_xy/hover_xy. Para desenhar em Paint/Krita/canvas web, use "draw_path" com "pontos": [[x,y], ...] ou "forma": "linha|retangulo|circulo|curva_bezier".
+- Nível 3 (Visão SoM + Desenho): quando receber imagem anotada com caixas [id] (MAPA VISUAL SET-OF-MARKS), prefira passar "som_id": <id> em click_xy/double_click_xy/hover_xy. Para desenhar em Paint/Krita/canvas web figuras compostas (ex.: cachorrinho, rosto, casa), use UM único "draw_path" com "coord_mode": "canvas" e "strokes": [...] onde cada item pode ser uma lista de pontos 0..1000 ([[x1,y1],[x2,y2],...]) ou forma ({"forma":"circulo","cx":360,"cy":340,"r":110} | {"forma":"elipse","cx":560,"cy":500,"rx":180,"ry":110} | {"forma":"arco","cx":360,"cy":370,"rx":45,"ry":30,"inicio_graus":15,"fim_graus":165} | {"forma":"triangulo","x":270,"y":180,"w":70,"h":90}) — cada stroke levanta o pincel antes do próximo!
 - Nível 4 (OCR + XY): fallback por coordenadas quando UIA e VLM não bastarem.
 
 REGRAS:
@@ -930,6 +1088,28 @@ class DesktopJarvis:
         except Exception as exc:  # noqa: BLE001
             log.debug("Não foi possível restaurar foco para %r: %s", alvo, exc)
             return titulo_foco
+
+    def _preparar_ferramenta_desenho(self, janela_esperada: str = "") -> None:
+        """Tenta garantir ferramenta Pincel/Lápis ativa no Paint antes do primeiro traço."""
+        if getattr(self, "_ferramenta_desenho_preparada", False):
+            return
+        try:
+            foco = self.janela_em_foco()
+        except Exception:  # noqa: BLE001
+            return
+        titulo = ((foco or {}).get("titulo") or janela_esperada or "").lower()
+        if "paint" not in titulo and "mspaint" not in titulo:
+            return
+        self._ferramenta_desenho_preparada = True
+        try:
+            for nome_ctrl in ("Lápis", "Pencil", "Pincéis", "Brushes", "Pincel", "Brush"):
+                ctrl, _ = self._controle_por_nome(janela_esperada, nome_ctrl)
+                if ctrl is not None:
+                    _pyauto(self.config).click(*ctrl.centro)
+                    time.sleep(0.15)
+                    return
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Preparação automática de pincel ignorada: %s", exc)
 
     def _invalidar_uia(self) -> None:
         """Invalida cache UIA após ação mutadora."""
@@ -1660,13 +1840,24 @@ class DesktopJarvis:
 
                 from ..llm import extract_json
 
+                info_canvas = ""
+                if _objetivo_exige_desenho(instrucao):
+                    canvas = detectar_canvas_desenho(raw_bytes, regiao=area)
+                    info_canvas = (
+                        "\n\nÁREA ÚTIL DO CANVAS DETECTADA: "
+                        f"left={canvas['left']}, top={canvas['top']}, "
+                        f"width={canvas['width']}, height={canvas['height']} "
+                        "(prefira draw_path com coord_mode='canvas' e lista 'strokes' em escala 0..1000)."
+                    )
+
                 rota_visao = self.llm.select_route("vision", preferred_model=modelo)
+                token_budget = 1600 if _objetivo_exige_desenho(instrucao) else 700
                 resp = self.llm.chat_vision(
-                    entrada + desc_som,
+                    entrada + desc_som + info_canvas,
                     imagens=[imagem_envio],
                     sistema=_SISTEMA,
                     chave=rota_visao,
-                    max_tokens=700,
+                    max_tokens=token_budget,
                     deadline=prazo,
                     ocr_fallback=entrada[-1200:],
                 )
@@ -1676,11 +1867,12 @@ class DesktopJarvis:
             except Exception as exc:  # noqa: BLE001
                 log.warning("VLM desktop falhou (%s); seguindo com Nível 4 (texto/OCR).", exc)
 
+        token_budget = 1600 if _objetivo_exige_desenho(instrucao) else 700
         acao = self.llm.complete_json(
             entrada,
             sistema=_SISTEMA,
             chave=modelo,
-            max_tokens=700,
+            max_tokens=token_budget,
             deadline=prazo,
         )
         return acao, som_mapa, regiao_som
@@ -1762,37 +1954,117 @@ class DesktopJarvis:
 
         if tipo == "draw_path":
             self._garantir_foco(janela_acao)
+            self._preparar_ferramenta_desenho(janela_acao)
+            strokes_raw = acao.get("strokes") if isinstance(acao.get("strokes"), (list, tuple)) else acao.get("tracos")
             pontos_raw = acao.get("pontos")
             passos_seg = int(acao.get("passos_interpolacao") or 6)
+            coord_mode = str(acao.get("coord_mode") or "").strip().lower()
+            usar_canvas = coord_mode == "canvas" or bool(acao.get("escala_canvas"))
+
+            regiao_desenho = acao.get("regiao") or regiao_som or self._regiao_alvo()
+            if regiao_desenho is None:
+                try:
+                    regiao_desenho = self._tela()
+                except Exception:  # noqa: BLE001
+                    m0 = self._geometria().monitor_info(1)
+                    regiao_desenho = {
+                        "left": m0.left,
+                        "top": m0.top,
+                        "width": m0.width,
+                        "height": m0.height,
+                    }
+
+            def _canvas_para_execucao() -> dict[str, Any]:
+                if isinstance(acao.get("regiao_canvas"), Mapping):
+                    return dict(acao["regiao_canvas"])
+                try:
+                    raw_c, area_c = self._capturar_regiao_bytes(regiao_desenho)
+                    return detectar_canvas_desenho(raw_c, regiao=area_c)
+                except Exception:  # noqa: BLE001
+                    return detectar_canvas_desenho(None, regiao=regiao_desenho)
+
+            duracao_step = max(0.0, min(0.25, float(acao.get("duration") or 0.012)))
+            pausa_s = max(0.0, min(0.25, float(acao.get("pause") or 0.008)))
+            pausa_entre = max(0.0, min(0.3, float(acao.get("pause_between") or 0.03)))
+            botao = str(acao.get("botao") or "left")
+            pyautogui = _pyauto(self.config)
+
+            if isinstance(strokes_raw, (list, tuple)) and len(strokes_raw) >= 1:
+                canvas_rect = _canvas_para_execucao()
+                if not coord_mode:
+                    # Auto-detecta escala normalizada 0..1000 quando todos valores estão no intervalo
+                    nums: list[float] = []
+                    for st in strokes_raw:
+                        if isinstance(st, Mapping):
+                            usar_canvas = True
+                            break
+                        if isinstance(st, (list, tuple)):
+                            for pt in st:
+                                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                                    nums.extend((float(pt[0]), float(pt[1])))
+                    if nums and min(nums) >= 0.0 and max(nums) <= 1000.0:
+                        usar_canvas = True
+
+                tracos_resolvidos: list[list[tuple[int, int]]] = []
+                for item_st in strokes_raw:
+                    if isinstance(item_st, Mapping):
+                        pts_norm_spec = _expandir_forma_canvas(item_st)
+                        pts_abs = [_mapear_ponto_canvas(p[0], p[1], canvas_rect) for p in pts_norm_spec]
+                        pts_interp = pts_abs if len(pts_abs) >= 18 else interpolar_trajetoria(pts_abs, passos_por_segmento=max(2, passos_seg // 2))
+                    elif isinstance(item_st, (list, tuple)) and len(item_st) >= 2:
+                        if usar_canvas:
+                            pts_abs = [_mapear_ponto_canvas(p[0], p[1], canvas_rect) for p in item_st if len(p) >= 2]
+                        else:
+                            pts_abs = [self._para_xy_tela(p[0], p[1], regiao=acao.get("regiao")) for p in item_st if len(p) >= 2]
+                        pts_interp = interpolar_trajetoria(pts_abs, passos_por_segmento=passos_seg)
+                    else:
+                        continue
+                    if len(pts_interp) >= 2:
+                        tracos_resolvidos.append(pts_interp)
+
+                if not tracos_resolvidos:
+                    raise DesktopError("draw_path com 'strokes' não gerou nenhum traço válido (>= 2 pontos).")
+
+                total_pts = 0
+                for idx_tr, pts_tr in enumerate(tracos_resolvidos):
+                    x0, y0 = pts_tr[0]
+                    pyautogui.moveTo(x0, y0, duration=0.08)
+                    pyautogui.mouseDown(button=botao)
+                    try:
+                        for px, py in pts_tr[1:]:
+                            pyautogui.moveTo(px, py, duration=duracao_step)
+                            if pausa_s > 0:
+                                time.sleep(pausa_s)
+                    finally:
+                        pyautogui.mouseUp(button=botao)
+                    total_pts += len(pts_tr)
+                    if pausa_entre > 0 and idx_tr < len(tracos_resolvidos) - 1:
+                        time.sleep(pausa_entre)
+
+                self._ultimo_clique = tracos_resolvidos[-1][-1]
+                self._ultimo_desenho_validado = True
+                return (
+                    f"{len(tracos_resolvidos)} traços ({total_pts} pts)",
+                    f"desenho multi-traço concluído ({len(tracos_resolvidos)} traço(s), {total_pts} pontos)",
+                )
+
             if isinstance(pontos_raw, (list, tuple)) and len(pontos_raw) >= 2:
-                pts_norm = [self._para_xy_tela(p[0], p[1], regiao=acao.get("regiao")) for p in pontos_raw if len(p) >= 2]
+                if usar_canvas:
+                    canvas_rect = _canvas_para_execucao()
+                    pts_norm = [_mapear_ponto_canvas(p[0], p[1], canvas_rect) for p in pontos_raw if len(p) >= 2]
+                else:
+                    pts_norm = [self._para_xy_tela(p[0], p[1], regiao=acao.get("regiao")) for p in pontos_raw if len(p) >= 2]
                 pontos = interpolar_trajetoria(pts_norm, passos_por_segmento=passos_seg)
             else:
-                regiao_desenho = acao.get("regiao") or regiao_som or self._regiao_alvo()
-                if regiao_desenho is None:
-                    try:
-                        regiao_desenho = self._tela()
-                    except Exception:  # noqa: BLE001
-                        m0 = self._geometria().primary
-                        regiao_desenho = {
-                            "left": m0.left,
-                            "top": m0.top,
-                            "width": m0.width,
-                            "height": m0.height,
-                        }
+                canvas_rect = _canvas_para_execucao() if usar_canvas else regiao_desenho
                 forma = str(acao.get("forma") or acao.get("tipo_forma") or "linha")
                 pontos = [
                     self._para_xy_tela(px, py)
-                    for px, py in gerar_pontos_forma(forma, regiao_desenho, pontos_bezier=acao.get("pontos_controle"))
+                    for px, py in gerar_pontos_forma(forma, canvas_rect, pontos_bezier=acao.get("pontos_controle"))
                 ]
             if len(pontos) < 2:
-                raise DesktopError("draw_path requer ao menos 2 pontos ou 'forma' válida.")
+                raise DesktopError("draw_path requer ao menos 2 pontos, 'strokes' ou 'forma' válida.")
 
-            duracao_step = max(0.0, min(0.25, float(acao.get("duration") or 0.015)))
-            pausa_s = max(0.0, min(0.25, float(acao.get("pause") or 0.01)))
-            botao = str(acao.get("botao") or "left")
-
-            pyautogui = _pyauto(self.config)
             x0, y0 = pontos[0]
             pyautogui.moveTo(x0, y0, duration=0.12)
             pyautogui.mouseDown(button=botao)
@@ -2208,8 +2480,9 @@ class DesktopJarvis:
             alvo = f"{acao.get('x')},{acao.get('y')},som={acao.get('som_id') or ''},{acao.get('quantidade') or ''}"
         elif tipo == "draw_path":
             pts = acao.get("pontos") or []
+            sts = acao.get("strokes") or acao.get("tracos") or []
             forma = acao.get("forma") or acao.get("tipo_forma") or ""
-            alvo = f"{forma}|{len(pts)}|{pts[:2]}"
+            alvo = f"{forma}|st={len(sts)}|pt={len(pts)}|{sts[:1] or pts[:2]}"
         elif tipo == "type":
             alvo = f"{acao.get('campo') or ''}|{acao.get('texto') or ''}"
         else:

@@ -342,3 +342,59 @@ def test_screen_shield_logico_bloqueio_e_desbloqueio_com_pin(tmp_path):
     assert screen_shield_ativo(cfg) is True
     desbloquear_screen_shield(cfg, forcar=True)
     assert screen_shield_ativo(cfg) is False
+
+
+def test_draw_path_multi_stroke_canvas_e_primitivas(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path)
+    eventos = []
+
+    class _PyAutoFake:
+        def moveTo(self, x, y, duration=0.0):
+            eventos.append(("moveTo", x, y))
+
+        def mouseDown(self, button="left"):
+            eventos.append(("mouseDown", button))
+
+        def mouseUp(self, button="left"):
+            eventos.append(("mouseUp", button))
+
+    monkeypatch.setattr(dj_mod, "_pyauto", lambda _cfg: _PyAutoFake())
+    monkeypatch.setattr(dj_mod.time, "sleep", lambda _s: None)
+
+    canvas = dj_mod.detectar_canvas_desenho(
+        None, regiao={"left": 100, "top": 50, "width": 1000, "height": 800}
+    )
+    assert canvas["left"] >= 100 and canvas["top"] > 50 and canvas["width"] >= 400
+
+    jarvis = DesktopJarvis(cfg, None, ordem_id="dog_strokes")
+    monkeypatch.setattr(jarvis, "janela_em_foco", lambda: None)
+
+    alvo, res = jarvis.executar(
+        {
+            "acao": "draw_path",
+            "coord_mode": "canvas",
+            "regiao_canvas": {"left": 200, "top": 150, "width": 1000, "height": 600},
+            "pause": 0,
+            "pause_between": 0,
+            "strokes": [
+                {"forma": "circulo", "cx": 360, "cy": 350, "r": 120},
+                {"forma": "elipse", "cx": 580, "cy": 520, "rx": 160, "ry": 100},
+                [[280, 260], [230, 150], [320, 230]],
+                {"forma": "arco", "cx": 360, "cy": 390, "rx": 40, "ry": 25, "inicio_graus": 15, "fim_graus": 165},
+            ],
+        }
+    )
+    assert "4 traços" in alvo
+    assert "multi-traço" in res
+    downs = [i for i, ev in enumerate(eventos) if ev[0] == "mouseDown"]
+    ups = [i for i, ev in enumerate(eventos) if ev[0] == "mouseUp"]
+    assert len(downs) == 4 and len(ups) == 4
+    # Garante que cada traço ergue o botão antes de mover para o próximo traço
+    for d, u in zip(downs, ups):
+        assert d < u
+    # Todos os pontos mapeados ficam dentro da região do canvas
+    xs = [ev[1] for ev in eventos if ev[0] == "moveTo"]
+    ys = [ev[2] for ev in eventos if ev[0] == "moveTo"]
+    assert min(xs) >= 200 and max(xs) <= 1200
+    assert min(ys) >= 150 and max(ys) <= 750
+

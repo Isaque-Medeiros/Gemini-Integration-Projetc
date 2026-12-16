@@ -58,21 +58,21 @@ export function MediaGalleryView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      {/* Grade / Lista de Mídias */}
       <div className="lg:col-span-5 bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden flex flex-col">
         <div className="p-4 border-b border-[#E4EAF3] bg-[#F8FAFF] space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-[#0B1B33]">Mídias & Relatórios</h2>
               <p className="text-xs text-[#5A6B85]">
-                Prints, vídeos MP4 (HTTP Range) e relatórios em REPORTS_DIR.
+                Prints, vídeos MP4 (HTTP Range) e relatórios salvos.
               </p>
             </div>
             <button
               type="button"
               onClick={() => onRefresh()}
-              className="p-2 rounded-lg bg-white border border-[#DCE8FF] text-[#0A5CFF] hover:bg-[#EEF4FF] cursor-pointer"
+              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-white border border-[#DCE8FF] text-[#0A5CFF] hover:bg-[#EEF4FF] cursor-pointer"
               title="Atualizar lista"
+              aria-label="Atualizar lista"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
@@ -85,7 +85,7 @@ export function MediaGalleryView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filtrar por nome..."
-              className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-lg focus:outline-none focus:border-[#0A5CFF]"
+              className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-xl focus:outline-none focus:border-[#0A5CFF]"
             />
           </div>
 
@@ -102,7 +102,7 @@ export function MediaGalleryView({
                 key={k}
                 type="button"
                 onClick={() => setKindFilter(k)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
                   kindFilter === k
                     ? 'bg-[#0A5CFF] text-white'
                     : 'bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33]'
@@ -114,7 +114,7 @@ export function MediaGalleryView({
           </div>
         </div>
 
-        <div className="divide-y divide-[#E4EAF3] max-h-[540px] overflow-y-auto">
+        <div className="divide-y divide-[#E4EAF3] max-h-[380px] lg:max-h-[540px] overflow-y-auto">
           {filtered.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#5A6B85]">
               Nenhum print, vídeo ou relatório salvo ainda.
@@ -127,7 +127,7 @@ export function MediaGalleryView({
                   key={item.name}
                   type="button"
                   onClick={() => openItem(item)}
-                  className={`w-full text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
+                  className={`w-full min-h-[60px] text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
                     isSelected ? 'bg-[#EEF4FF]' : 'hover:bg-[#F8FAFF]'
                   }`}
                 >
@@ -152,16 +152,15 @@ export function MediaGalleryView({
         </div>
       </div>
 
-      {/* Player / Visualizador inline */}
-      <div className="lg:col-span-7 bg-white border border-[#E4EAF3] rounded-2xl p-5 flex flex-col">
+      <div className="lg:col-span-7 bg-white border border-[#E4EAF3] rounded-2xl p-4 sm:p-5 flex flex-col">
         {!active ? (
-          <div className="flex-1 min-h-[360px] flex flex-col items-center justify-center text-center text-[#5A6B85]">
+          <div className="flex-1 min-h-[280px] flex flex-col items-center justify-center text-center text-[#5A6B85]">
             <ImageIcon className="w-8 h-8 text-[#0A5CFF] mb-2 opacity-75" />
             <div className="text-sm font-medium text-[#0B1B33]">
               Selecione um arquivo para visualizar
             </div>
             <p className="text-xs mt-1">
-              Capturas de tela e vídeos MP4 são reproduzidos diretamente no navegador.
+              Capturas de tela e vídeos MP4 são reproduzidos diretamente aqui.
             </p>
           </div>
         ) : (
@@ -200,7 +199,7 @@ export function MediaGalleryView({
 
             {active.kind === 'report' && (
               <pre className="p-4 rounded-xl bg-[#F8FAFF] border border-[#E4EAF3] font-mono text-xs text-[#0B1B33] whitespace-pre-wrap max-h-[520px] overflow-y-auto leading-relaxed">
-                {loadingReport ? 'Carregando relatório...' : reportText || 'Clique no relatório para abrir o conteúdo.'}
+                {loadingReport ? 'Carregando relatório...' : reportText || 'Toque no relatório para carregar o conteúdo.'}
               </pre>
             )}
           </div>

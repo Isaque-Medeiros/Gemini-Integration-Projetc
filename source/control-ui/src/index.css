@@ -2,7 +2,7 @@
 
 @font-face {
   font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-500800-latin.woff2") format("woff2");
+  src: url("../fonts/plus-jakarta-sans-500800-latin.woff2") format("woff2");
   font-weight: 500 800;
   font-style: normal;
   font-display: swap;
@@ -10,7 +10,7 @@
 
 @font-face {
   font-family: "Figtree";
-  src: url("/fonts/figtree-400800-latin.woff2") format("woff2");
+  src: url("../fonts/figtree-400800-latin.woff2") format("woff2");
   font-weight: 400 800;
   font-style: normal;
   font-display: swap;
@@ -34,9 +34,10 @@
   body,
   #root {
     height: 100%;
-    background-color: var(--white);
+    background-color: #f4f7fc;
     color: var(--ink);
     font-family: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
@@ -50,4 +51,128 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Mascote Climo vivo — apenas propriedades compositor (transform, opacity) */
+@keyframes climo-breathe {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.02);
+  }
+}
+
+@keyframes climo-think-sway {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(2.5deg);
+  }
+}
+
+@keyframes climo-happy-hop {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  35% {
+    transform: translateY(-4px) scale(1.05);
+  }
+  65% {
+    transform: translateY(-1px) scale(0.99);
+  }
+}
+
+@keyframes climo-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes climo-eyes-glance {
+  0%, 35%, 100% {
+    transform: translateX(0px);
+  }
+  50%, 62% {
+    transform: translateX(2.4px);
+  }
+  75%, 85% {
+    transform: translateX(-2.2px);
+  }
+}
+
+@keyframes climo-sparkle {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(1.18) rotate(12deg);
+    opacity: 1;
+  }
+}
+
+@keyframes climo-mouth-talk {
+  0%, 100% {
+    transform: scaleY(0.85);
+  }
+  50% {
+    transform: scaleY(1.25);
+  }
+}
+
+.climo-float-idle {
+  animation: climo-breathe 3.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.climo-float-thinking {
+  animation: climo-think-sway 1.6s ease-in-out infinite;
+}
+
+.climo-float-happy {
+  animation: climo-happy-hop 1.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.climo-eye-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: climo-blink 4.4s ease-in-out infinite;
+}
+
+.climo-eyes-look {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: climo-eyes-glance 2.1s ease-in-out infinite;
+}
+
+.climo-sparkle-anim {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: climo-sparkle 2.8s ease-in-out infinite;
+}
+
+.climo-mouth-talk {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: climo-mouth-talk 0.42s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .climo-float-idle,
+  .climo-float-thinking,
+  .climo-float-happy,
+  .climo-eye-blink,
+  .climo-eyes-look,
+  .climo-sparkle-anim,
+  .climo-mouth-talk {
+    animation: none !important;
+  }
 }

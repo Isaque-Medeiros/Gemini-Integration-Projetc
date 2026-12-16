@@ -99,6 +99,11 @@ export interface ModelsStatus {
   modelos_nuvem: Record<string, string>
 }
 
+export interface PairingUrlItem {
+  label: string
+  url: string
+}
+
 export interface ControlSettings {
   seguranca_restrita: boolean
   modo_seguranca: string
@@ -106,6 +111,27 @@ export interface ControlSettings {
   token_economy_modo: boolean
   host: string
   port: number
+  has_gemini_key?: boolean
+  has_deepseek_key?: boolean
+  has_openai_key?: boolean
+  gemini_key_hint?: string
+  deepseek_key_hint?: string
+  openai_key_hint?: string
+  vision_ready?: boolean
+  ai_configured?: boolean
+  lan_ips?: string[]
+  pairing_urls?: PairingUrlItem[]
+  restart_required?: boolean
+}
+
+export interface SettingsUpdatePayload {
+  seguranca_restrita?: boolean
+  default_model?: string
+  token_economy_modo?: boolean
+  inbox_host?: string
+  gemini_api_key?: string
+  deepseek_api_key?: string
+  openai_api_key?: string
 }
 
 export interface ShieldState {

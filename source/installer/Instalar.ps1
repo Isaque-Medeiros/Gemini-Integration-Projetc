@@ -58,6 +58,7 @@ if (-not (Test-Path (Join-Path $Origem "autoagent\config.py"))) {
 # --- copia da aplicacao -----------------------------------------------------
 $arquivos = @(
     "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
+    "control_server.py", "desktop_app.py",
     "requirements.txt", "pyproject.toml", "README.md",
     "models_config.py", "skills_rapidas.py", ".env.example"
 )
@@ -76,6 +77,18 @@ foreach ($pasta in $pastas) {
     if (Test-Path $origemPasta) {
         Copy-Item $origemPasta -Destination $Destino -Recurse -Force
     }
+}
+$uiDistOrigem = Join-Path $Origem "control-ui\dist"
+if (Test-Path $uiDistOrigem) {
+    $uiDistDestino = Join-Path $Destino "control-ui\dist"
+    if (-not (Test-Path $uiDistDestino)) { New-Item -ItemType Directory -Path $uiDistDestino -Force | Out-Null }
+    Copy-Item (Join-Path $uiDistOrigem "*") -Destination $uiDistDestino -Recurse -Force
+}
+$msixAssetsOrigem = Join-Path $Origem "msix\Assets"
+if (Test-Path $msixAssetsOrigem) {
+    $msixAssetsDestino = Join-Path $Destino "msix\Assets"
+    if (-not (Test-Path $msixAssetsDestino)) { New-Item -ItemType Directory -Path $msixAssetsDestino -Force | Out-Null }
+    Copy-Item (Join-Path $msixAssetsOrigem "*") -Destination $msixAssetsDestino -Recurse -Force
 }
 Escrever "arquivos copiados"
 

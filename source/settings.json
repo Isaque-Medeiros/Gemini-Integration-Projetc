@@ -1,0 +1,4 @@
+{
+  "DEFAULT_MODEL": "gemini-flash",
+  "INBOX_HOST": "0.0.0.0"
+}

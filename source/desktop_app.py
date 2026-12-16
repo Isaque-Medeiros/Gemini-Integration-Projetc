@@ -43,12 +43,13 @@ log = get_logger("desktop_app")
 
 ONBOARDING_TEXTO_PT = (
     "Bem-vindo ao Climo!\n\n"
-    "Antes de iniciar a automação local, confirme que você autoriza o Climo a:\n"
-    "1. Operar mouse, teclado, aplicativos e navegador sob suas ordens;\n"
-    "2. Capturar tela localmente para visão computacional (SoM) e stream ao vivo na sua Central;\n"
-    "3. Usar o microfone apenas quando você ativar o comando de voz;\n"
-    "4. Enviar contexto de tela/texto exclusivamente para os provedores de IA que você configurar.\n\n"
-    "Você pode interromper qualquer tarefa imediatamente pelo botão Failsafe ou por Ctrl+Alt+Shift+Esc."
+    "O Climo controla o seu computador apenas quando você pede pelo chat, voz ou celular.\n\n"
+    "Ao clicar em Aceitar e iniciar, você autoriza o aplicativo a:\n"
+    "1. Abrir programas, digitar e mexer no mouse/teclado conforme as suas ordens;\n"
+    "2. Ler a tela localmente quando precisar achar um botão ou mostrar o Ao Vivo no seu celular;\n"
+    "3. Usar o microfone somente quando você apertar o botão de voz;\n"
+    "4. Enviar o texto do pedido para a IA que você escolheu (Gemini, DeepSeek, OpenAI ou Ollama local).\n\n"
+    "Segurança total: você pode parar qualquer ação na hora pelo botão Parar ou apertando Ctrl+Alt+Shift+Esc."
 )
 
 
@@ -63,6 +64,35 @@ def _find_free_port(preferred: int = 8787) -> int:
         except OSError:
             continue
     return 8787
+
+
+def _detectar_ip_lan_local() -> str:
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return str(ip)
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _copiar_texto_clipboard(texto: str) -> bool:
+    try:
+        import tkinter as tk
+
+        r = tk.Tk()
+        r.withdraw()
+        r.clipboard_clear()
+        r.clipboard_append(texto)
+        r.update()
+        r.destroy()
+        return True
+    except Exception:
+        return False
 
 
 def ensure_control_token(cfg: Config) -> str:
@@ -81,23 +111,93 @@ def show_onboarding_if_needed(cfg: Config, *, force: bool = False) -> bool:
     if not force and has_onboarding_consent(cfg.data_dir):
         return True
 
-    # Em Windows nativo usa MessageBox / Tkinter modal sem abrir CMD
+    # Em Windows nativo usa modal Tkinter com identidade visual Climo (ou fallback Win32/CLI)
     accepted = False
     try:
         import tkinter as tk
-        from tkinter import messagebox
 
+        result = {"ok": False}
         root = tk.Tk()
-        root.withdraw()
+        root.title(f"Climo v{__version__} — Consentimento e Privacidade")
+        root.geometry("560x440")
+        root.resizable(False, False)
+        root.configure(bg="#F4F7FC")
         root.attributes("-topmost", True)
-        accepted = bool(
-            messagebox.askyesno(
-                f"Climo v{__version__} — Privacidade e Consentimento",
-                ONBOARDING_TEXTO_PT + "\n\nDeseja aceitar e continuar?",
-                parent=root,
-            )
-        )
-        root.destroy()
+
+        header = tk.Frame(root, bg="#0A5CFF", height=74)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        tk.Label(
+            header,
+            text=f"Climo v{__version__}",
+            font=("Segoe UI", 16, "bold"),
+            fg="#FFFFFF",
+            bg="#0A5CFF",
+        ).pack(anchor="w", padx=22, pady=(12, 0))
+        tk.Label(
+            header,
+            text="Privacidade e autorização inicial de execução",
+            font=("Segoe UI", 9),
+            fg="#DCE8FF",
+            bg="#0A5CFF",
+        ).pack(anchor="w", padx=22)
+
+        card = tk.Frame(root, bg="#FFFFFF", highlightbackground="#E4EAF3", highlightthickness=1)
+        card.pack(fill="both", expand=True, padx=20, pady=16)
+
+        tk.Label(
+            card,
+            text=ONBOARDING_TEXTO_PT,
+            font=("Segoe UI", 9),
+            fg="#0B1B33",
+            bg="#FFFFFF",
+            justify="left",
+            wraplength=490,
+        ).pack(anchor="w", padx=18, pady=16)
+
+        btns = tk.Frame(root, bg="#F4F7FC")
+        btns.pack(fill="x", padx=20, pady=(0, 16))
+
+        def _accept() -> None:
+            result["ok"] = True
+            root.destroy()
+
+        def _decline() -> None:
+            result["ok"] = False
+            root.destroy()
+
+        tk.Button(
+            btns,
+            text="Aceitar e iniciar",
+            command=_accept,
+            bg="#0A5CFF",
+            fg="#FFFFFF",
+            activebackground="#0047E0",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            font=("Segoe UI", 10, "bold"),
+            padx=18,
+            pady=8,
+            cursor="hand2",
+        ).pack(side="right", padx=(8, 0))
+
+        tk.Button(
+            btns,
+            text="Recusar",
+            command=_decline,
+            bg="#FFFFFF",
+            fg="#5A6B85",
+            relief="solid",
+            bd=1,
+            font=("Segoe UI", 9),
+            padx=14,
+            pady=8,
+            cursor="hand2",
+        ).pack(side="right")
+
+        root.protocol("WM_DELETE_WINDOW", _decline)
+        root.mainloop()
+        accepted = bool(result["ok"])
     except Exception:
         if sys.stdin and sys.stdin.isatty():
             print("=" * 60)
@@ -106,7 +206,6 @@ def show_onboarding_if_needed(cfg: Config, *, force: bool = False) -> bool:
             resp = input("Digite 'sim' para aceitar e iniciar o Climo: ").strip().lower()
             accepted = resp in {"s", "sim", "y", "yes"}
         elif ctypes and hasattr(ctypes, "windll"):
-            # MB_YESNO (0x04) | MB_ICONINFORMATION (0x40) | MB_TOPMOST (0x40000)
             res = ctypes.windll.user32.MessageBoxW(
                 0,
                 ONBOARDING_TEXTO_PT + "\n\nClique em Sim para aceitar.",
@@ -242,10 +341,11 @@ def main(argv: list[str] | None = None) -> int:
     svc = ControlPlaneService(cfg, auto_dispatch=True)
     svc.start_worker()
 
+    bind_host = (cfg.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
     srv, _ = create_fallback_server(
         cfg,
         service=svc,
-        host="127.0.0.1",
+        host=bind_host,
         port=port,
         ui_dist_dir=CONTROL_UI_DIST,
     )
@@ -256,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     failsafe.start()
 
     control_url = f"http://127.0.0.1:{port}/?token={token}"
+    lan_host = _detectar_ip_lan_local() if bind_host == "0.0.0.0" else "127.0.0.1"
+    phone_url = f"http://{lan_host}:{port}/?token={token}"
     paused_state = {"paused": False}
 
     def _shutdown():
@@ -278,6 +380,9 @@ def main(argv: list[str] | None = None) -> int:
                 svc.start_worker()
             icon.update_menu()
 
+        def _copy_phone_link(_icon, _item):
+            _copiar_texto_clipboard(phone_url)
+
         def _show_models(_icon, _item):
             webbrowser.open(f"http://127.0.0.1:{port}/?token={token}")
 
@@ -287,11 +392,12 @@ def main(argv: list[str] | None = None) -> int:
 
         menu = pystray.Menu(
             pystray.MenuItem("Abrir Central de Controle", lambda _i, _m: webbrowser.open(control_url), default=True),
+            pystray.MenuItem("Copiar link para celular", _copy_phone_link),
             pystray.MenuItem(
-                lambda _item: "Retomar Agente" if paused_state["paused"] else "Pausar Agente (Kill Switch)",
+                lambda _item: "Retomar Agente" if paused_state["paused"] else "Pausar Agente (Parar Tudo)",
                 _toggle_pause,
             ),
-            pystray.MenuItem(f"Modelo padrão: {cfg.default_model}", _show_models),
+            pystray.MenuItem(f"IA padrão: {cfg.default_model}", _show_models),
             pystray.MenuItem("Sair do Climo", _quit),
         )
         tray = pystray.Icon("climo", icon_img, f"Climo v{__version__}", menu)
