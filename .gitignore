@@ -22,6 +22,7 @@ __pycache__/
 venv/
 .pytest_cache/
 /pytest-of-*/
+node_modules/
 
 # Logs e estado de execução
 /source/logs/

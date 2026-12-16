@@ -178,8 +178,10 @@ class Config:
 
     # --- Integrações locais ---
     dsh_cmd: str = ""
+    prefer_dsh: bool = False
     dsh_permission_mode: str = "danger-full-access"
     dsh_timeout_s: int = 1800
+    max_code_steps: int = 20
     rea_path: str = ""
     bot_links_path: str = ""
     chrome_path: str = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
@@ -268,8 +270,10 @@ class Config:
             allow_git_push=_env_bool("ALLOW_GIT_PUSH", True),
             permitir_senha_em_ordem=_env_bool("ALLOW_ORDER_PASSWORDS", False),
             dsh_cmd=_env("DSH_CMD"),
+            prefer_dsh=_env_bool("PREFER_DSH", False),
             dsh_permission_mode=_env("DSH_PERMISSION_MODE", "danger-full-access"),
             dsh_timeout_s=max(1, _env_int("DSH_TIMEOUT_S", 1800)),
+            max_code_steps=max(2, _env_int("MAX_CODE_STEPS", 20)),
             rea_path=_env("CAMINHO_REA"),
             bot_links_path=_env("CAMINHO_BOT_LINKS"),
             chrome_path=_env("CHROME_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
@@ -329,10 +333,9 @@ class Config:
             problems.append(
                 "STRICT_SIGNATURE=true sem QUEUE_SECRET: nenhuma ordem será aceita."
             )
-        if not self.dsh_available:
+        if not self.dsh_available and not (self.deepseek_api_key or self.gemini_api_key or self.openai_api_key):
             problems.append(
-                "DSH_CMD não configurado/apontando para arquivo inexistente: "
-                "tarefas do tipo 'codigo' vão falhar."
+                "DSH_CMD e chaves de nuvem ausentes: tarefas 'codigo' dependerão apenas do Ollama local."
             )
         if not self.seguranca_restrita:
             problems.append(

@@ -44,6 +44,9 @@ class MediaError(RuntimeError):
 
 def _abrir_mss():
     """Instancia o mss aceitando a API nova (``MSS``) e a antiga (``mss``)."""
+    from .coordinates import ensure_dpi_awareness
+
+    ensure_dpi_awareness()
     try:
         import mss
     except ImportError as exc:  # pragma: no cover
@@ -58,18 +61,18 @@ def _abrir_mss():
 
 def _tela_principal(monitor_index: int = 1) -> dict[str, int]:
     """Retorna o retângulo do monitor pedido (0 = desktop virtual inteiro, 1 = primário)."""
+    from .coordinates import ScreenGeometry
+
     with _abrir_mss() as sct:
         monitores = sct.monitors
         if not monitores:
             raise MediaError("Nenhum monitor detectado pelo mss.")
-        idx = int(monitor_index)
-        if idx < 0 or idx >= len(monitores):
-            idx = 1 if len(monitores) > 1 else 0
-        return dict(monitores[idx])
+        geom = ScreenGeometry.from_mss(monitores)
+        return geom.monitor_rect(monitor_index)
 
 
 def regiao_da_janela(titulo: str) -> dict[str, int] | None:
-    """Retângulo de uma janela pelo título (``pygetwindow``), se existir."""
+    """Retângulo de uma janela pelo título (``pygetwindow``), ajustado ao desktop virtual."""
     if not titulo:
         return None
     try:
@@ -88,12 +91,24 @@ def regiao_da_janela(titulo: str) -> dict[str, int] | None:
 
     # A maior janela costuma ser a principal (evita dialogs pequenos).
     janela = max(visiveis, key=lambda w: w.width * w.height)
-    return {
+    rect = {
         "left": int(janela.left),
         "top": int(janela.top),
         "width": int(janela.width),
         "height": int(janela.height),
     }
+    try:
+        from .coordinates import ScreenGeometry
+
+        with _abrir_mss() as sct:
+            if getattr(sct, "monitors", None):
+                geom = ScreenGeometry.from_mss(sct.monitors)
+                recortada = geom.window_region(rect, min_width=100, min_height=100)
+                if recortada is not None:
+                    return recortada
+    except Exception:  # noqa: BLE001
+        pass
+    return rect
 
 
 def _destino(config: Config, nome: str) -> Path:

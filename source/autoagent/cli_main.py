@@ -84,17 +84,24 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
     except OSError as exc:
         linha(FAIL, f"Não foi possível criar as pastas: {exc}")
 
-    # Binários
+    # Binários / Motor de código (native_coder Multi-LLM + dsh opcional)
+    from autoagent.llm import get_client
     from autoagent.tasks.code import CodeEngineError  # noqa: F401  (garante import)
 
+    llm_doc = get_client(config, refresh=True)
     if config.dsh_available:
         linha(OK, f"DeepSeek Harness (dsh): {config.dsh_cmd}")
         linha(
             OK if config.dsh_permission_mode == "danger-full-access" else WARN,
             f"Permissão do motor de código: {config.dsh_permission_mode}",
         )
+    elif llm_doc.cloud_configured() or llm_doc.ollama_available():
+        linha(OK, "Motor de código nativo Multi-LLM pronto (DSH_CMD opcional não configurado)")
     else:
-        linha(FAIL, "DSH_CMD não configurado — tarefas 'codigo' vão falhar. Veja .env.example")
+        linha(
+            WARN,
+            "DSH_CMD ausente e nenhum LLM detectado ainda — configure API de nuvem, Ollama ou DSH_CMD",
+        )
 
     if Path(config.chrome_path).exists():
         linha(OK, f"Chrome: {config.chrome_path}")

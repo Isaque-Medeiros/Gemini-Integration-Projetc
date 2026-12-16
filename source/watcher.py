@@ -62,6 +62,12 @@ class FileEventHandler:
             self._vistos[chave] = agora
             if len(self._vistos) > 500:
                 self._vistos.clear()
+        try:
+            from autoagent.events import get_event_bus
+
+            get_event_bus().emit_queued(caminho.stem, resumo=caminho.name, source="watcher")
+        except Exception:  # noqa: BLE001
+            pass
         self._fila.put(caminho)
 
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .events import get_event_bus, is_cancelled
 from .executor import Executor
 from .logging_setup import get_logger
 from .reporter import Reporter, TaskReport
@@ -350,6 +351,13 @@ class QueueProcessor:
         # O arquivo em Processando pode sobreviver a uma queda. Remove dele os
         # segredos (senha/token) mantendo a assinatura para permitir recuperação.
         self._sanitizar_arquivo(reivindicado, dados, remover=True)
+        get_event_bus().emit_queued(
+            ordem.id,
+            tipo=ordem.tipo,
+            modelo=ordem.modelo,
+            resumo=ordem.resumo,
+            source="queue",
+        )
         log.info("Ordem %s reivindicada: %s", ordem.id, reivindicado.name)
 
         # -- executar (com retentativas para falhas transitórias) -------------
@@ -358,6 +366,8 @@ class QueueProcessor:
             relatorio = self.executor.executar(ordem, tentativa=tentativa_atual)
             if (
                 relatorio.status == "ERRO"
+                and "CancelledTaskError" not in (relatorio.erro or "")
+                and not is_cancelled(ordem.id)
                 and tentativa_atual <= self.config.max_retries
                 and self._transitorio(relatorio)
             ):
@@ -412,6 +422,7 @@ class QueueProcessor:
         "GuardianTimeout",
         "CodeEngineError",
         "CodeEngineTimeout",
+        "CancelledTaskError",
         "OrderValidationError",
         "PathNotAllowed",
         "WhatsAppError",

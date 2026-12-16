@@ -1,0 +1,1689 @@
+"""Control Plane Web em Tempo Real do Climo (Fase 5).
+
+Substitui o fluxo manual do Google Drive por uma API assíncrona em
+**FastAPI + Uvicorn** com WebSocket ``WS /ws/events``, mantendo compatibilidade
+retroativa com o contrato ``POST /ordem`` de ``inbox_server.py`` e servindo os
+estáticos compilados de ``source/control-ui/dist/``.
+
+Quando ``fastapi``/``uvicorn`` não estiverem instalados no ambiente (ex.:
+execução mínima sem wheels), oferece automaticamente um servidor HTTP/WebSocket
+equivalente na biblioteca padrão para testes e compatibilidade.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import queue as queue_lib
+import re
+import secrets
+import socket
+import struct
+import sys
+import threading
+import time
+import urllib.parse
+from collections import defaultdict, deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping
+
+from autoagent import __version__
+from autoagent.config import Config, get_config
+from autoagent.events import (
+    EventBus,
+    engine_label_for_tipo,
+    get_event_bus,
+)
+from autoagent.llm import LLMClient, LLMError
+from autoagent.logging_setup import get_logger, setup_logging
+from autoagent.queue import QueueProcessor
+from autoagent.schemas import MODELOS, Order, OrderValidationError
+from autoagent.screen_shield import (
+    ScreenShieldError,
+    ativar_screen_shield,
+    desbloquear_screen_shield,
+    ler_estado_shield,
+)
+from autoagent.security import is_within, safe_filename
+from autoagent.skill_memory import SkillMemory
+
+log = get_logger("control_server")
+
+MAX_CORPO = 512 * 1024
+CONTROL_UI_DIST = Path(__file__).resolve().parent / "control-ui" / "dist"
+
+MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".md"})
+MIME_OVERRIDES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".md": "text/markdown; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".html": "text/html; charset=utf-8",
+}
+
+_RE_URL = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+_RE_DESTRUTIVO_CMD = re.compile(
+    r"\b(rm\s+-rf|remove-item\b[^\n]*-recurse|del\s+/[sqf]|rmdir\s+/s|"
+    r"format\s+[a-z]:|diskpart|bcdedit|cipher\s+/w|shutdown\b|"
+    r"restart-computer\b|stop-process\b|taskkill\b[^\n]*/f|reg\s+delete|"
+    r"git\s+push\b[^\n]*--force|git\s+reset\s+--hard)\b",
+    re.IGNORECASE,
+)
+_RE_DESTRUTIVO_NL = re.compile(
+    r"\b(apag\w*|delet\w*|exclu\w*|remov\w*|format\w*|desinstal\w*|git\s+push)\b"
+    r".{0,40}\b(arquivo\w*|pasta\w*|reposit[óo]rio|projeto|sistema|tudo|disco|branch|programa)\b"
+    r"|\bgit\s+push\b",
+    re.IGNORECASE,
+)
+
+try:
+    from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
+    from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+    FASTAPI_AVAILABLE = True
+except ImportError:  # pragma: no cover - fallback stdlib ativo
+    FASTAPI_AVAILABLE = False
+
+
+# --------------------------------------------------------------------------- #
+# Segurança: Auth Bearer + Rate Limiting + Traversal Guard
+# --------------------------------------------------------------------------- #
+
+class AuthRateLimiter:
+    """Limitador simples por IP contra brute-force de token."""
+
+    def __init__(self, max_failures: int = 20, window_s: float = 60.0) -> None:
+        self.max_failures = max(3, max_failures)
+        self.window_s = max(5.0, window_s)
+        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def is_blocked(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            q = self._failures.get(client_ip)
+            if not q:
+                return False
+            while q and (now - q[0]) > self.window_s:
+                q.popleft()
+            return len(q) >= self.max_failures
+
+    def record_failure(self, client_ip: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            q = self._failures[client_ip]
+            while q and (now - q[0]) > self.window_s:
+                q.popleft()
+            q.append(now)
+
+    def clear(self, client_ip: str) -> None:
+        with self._lock:
+            self._failures.pop(client_ip, None)
+
+
+def parse_http_range(range_header: str, total_size: int) -> tuple[int, int] | None:
+    """Interpreta cabeçalho HTTP ``Range: bytes=...`` devolvendo ``(start, end)`` inclusivo."""
+    if total_size <= 0 or not range_header:
+        return None
+    header = range_header.strip()
+    if not header.lower().startswith("bytes="):
+        return None
+    spec = header[6:].split(",", 1)[0].strip()
+    if "-" not in spec:
+        return None
+    start_s, end_s = spec.split("-", 1)
+    start_s = start_s.strip()
+    end_s = end_s.strip()
+    try:
+        if not start_s:
+            # bytes=-500 -> últimos 500 bytes
+            suffix = int(end_s)
+            if suffix <= 0:
+                return None
+            start = max(0, total_size - suffix)
+            end = total_size - 1
+            return start, end
+        start = int(start_s)
+        end = int(end_s) if end_s else (total_size - 1)
+    except ValueError:
+        return None
+
+    if start < 0 or start >= total_size:
+        return None
+    end = min(end, total_size - 1)
+    if end < start:
+        return None
+    return start, end
+
+
+def validar_nome_midia(filename: str) -> str:
+    """Valida estritamente nome de arquivo sem path traversal."""
+    raw = urllib.parse.unquote(filename or "")
+    if (
+        not raw
+        or "\x00" in raw
+        or "/" in raw
+        or "\\" in raw
+        or ".." in raw
+        or raw in {".", ".."}
+    ):
+        raise ValueError("Nome de arquivo inválido.")
+    limpo = safe_filename(raw, fallback="")
+    if not limpo or limpo != raw:
+        raise ValueError("Nome de arquivo contém caracteres não permitidos.")
+    return limpo
+
+
+def detectar_acao_destrutiva(order_data: Mapping[str, Any], user_text: str = "") -> tuple[bool, str]:
+    """Detecta operações potencialmente destrutivas para exigir confirmação explícita."""
+    if bool(order_data.get("dry_run")):
+        return False, ""
+
+    if bool(order_data.get("publicar_git")) or str(order_data.get("modo_git") or "").lower() in {
+        "commit_e_push",
+        "pr",
+    }:
+        return True, "Esta ordem publica alterações no Git remoto (git push / PR)."
+
+    tipo = str(order_data.get("tipo") or "").lower()
+    if tipo == "system_guardian" and str(order_data.get("acao") or "").lower() in {"desinstalar", "fechar"}:
+        return True, f"Ação do System Guardian ({order_data.get('acao')}) altera aplicativos/processos ativos."
+
+    comandos: list[str] = []
+    if order_data.get("comando"):
+        comandos.append(str(order_data["comando"]))
+    if isinstance(order_data.get("comandos"), list):
+        comandos.extend(str(c) for c in order_data["comandos"])
+    texto_cmds = "\n".join(comandos)
+    m_cmd = _RE_DESTRUTIVO_CMD.search(texto_cmds)
+    if m_cmd:
+        return True, f"Comando potencialmente destrutivo detectado: '{m_cmd.group(0)}'."
+
+    texto_geral = " ".join(
+        str(x or "")
+        for x in (
+            user_text,
+            order_data.get("instrucao"),
+            order_data.get("instrucao_codigo"),
+        )
+    )
+    m_nl = _RE_DESTRUTIVO_NL.search(texto_geral)
+    if m_nl:
+        return True, f"Operação potencialmente destrutiva detectada: '{m_nl.group(0)}'."
+
+    return False, ""
+
+
+# --------------------------------------------------------------------------- #
+# Conversão Linguagem Natural -> Order
+# --------------------------------------------------------------------------- #
+
+_PROMPT_NL_TO_ORDER = """Você é o planejador de ordens do Climo (agente autônomo local).
+Converta o pedido em português do usuário em UMA ordem JSON válida para execução no PC.
+
+Tipos suportados:
+- "browser": navegar em sites, preencher formulários web, pesquisas web, YouTube, Gmail. Requer "instrucao".
+- "desktop_jarvis": controlar apps nativos do Windows (Bloco de Notas, Paint, Calculadora, abrir/focar janelas, clicar/digitar na tela, Screen Shield). Requer "instrucao".
+- "codigo": criar/editar projetos de software, rodar testes ou publicar Git. Requer "instrucao" e opcionalmente "pasta_projeto", "publicar_git".
+- "system_shell": rodar comandos PowerShell/CMD diretos. Requer "comando" (e opcional "shell": "powershell"|"cmd").
+- "captura_midia": tirar print ou gravar vídeo da tela. Use "acao": "print"|"video"|"ambos", "duracao_s" (ex: 10), "janela".
+- "system_guardian": listar apps, processos, conexões, abrir/fechar app, Windows Defender. Requer "acao".
+- "whatsapp_direto": enviar mensagem no WhatsApp. Requer "destinatario" e "mensagem".
+- "hibrido": cria código e valida no browser. Requer "instrucao_codigo" e "instrucao_browser".
+
+Modelos válidos: "auto", "deepseek-api", "deepseek-reasoner", "deepseek-local", "gemma4-local", "gemini-flash", "gemini-pro", "vision-local", "vision-cloud".
+
+Responda APENAS JSON válido no formato:
+{
+  "explicacao": "breve explicação do plano para mostrar ao usuário",
+  "ordem": {
+    "id": "chat_...",
+    "tipo": "...",
+    "modelo": "...",
+    "...campos do tipo..."
+  }
+}"""
+
+
+def _novo_id(prefixo: str = "chat") -> str:
+    return f"{prefixo}_{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(3)}"
+
+
+def _nlp_para_ordem_deterministica(
+    texto: str,
+    *,
+    modelo: str = "auto",
+) -> tuple[dict[str, Any], str]:
+    """Fallback determinístico (0 tokens) para transformar linguagem natural em ``Order``."""
+    msg = (texto or "").strip()
+    baixo = msg.lower()
+    oid = _novo_id("chat")
+    mod = modelo if modelo in MODELOS else "auto"
+
+    # 1) Captura de mídia (print / vídeo)
+    if re.search(r"\b(print|screenshot|captur\w*\s+(?:a\s+)?tela|foto\s+da\s+tela)\b", baixo):
+        quer_video = bool(re.search(r"\b(v[íi]deo|grav\w*)\b", baixo))
+        acao = "ambos" if quer_video else "print"
+        return (
+            {
+                "id": oid,
+                "tipo": "captura_midia",
+                "modelo": mod,
+                "acao": acao,
+                "duracao_s": 8 if quer_video else 0,
+            },
+            f"Capturar {'print e vídeo' if quer_video else 'print'} da tela atual.",
+        )
+
+    if re.search(r"\b(grav\w*\s+(?:um\s+)?v[íi]deo|gravar\s+a\s+tela)\b", baixo):
+        m_seg = re.search(r"(\d{1,3})\s*(?:s|seg|segundos)\b", baixo)
+        dur = min(120, max(3, int(m_seg.group(1)))) if m_seg else 10
+        return (
+            {
+                "id": oid,
+                "tipo": "captura_midia",
+                "modelo": mod,
+                "acao": "video",
+                "duracao_s": dur,
+            },
+            f"Gravar vídeo da tela por {dur} segundos.",
+        )
+
+    # 2) Comando direto de shell
+    m_ps = re.match(
+        r"^(?:execute|rode|rodar|executar)\s+(?:no\s+)?(?:powershell|cmd|terminal|shell)\s*:?\s*(.+)$",
+        msg,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if m_ps:
+        cmd = m_ps.group(1).strip()
+        shell = "cmd" if re.search(r"\bcmd\b", msg[:40], re.IGNORECASE) else "powershell"
+        return (
+            {
+                "id": oid,
+                "tipo": "system_shell",
+                "modelo": mod,
+                "comando": cmd,
+                "shell": shell,
+            },
+            f"Executar comando no {shell}: {cmd[:80]}",
+        )
+
+    # 3) URL / Browser
+    if _RE_URL.search(msg) or re.search(
+        r"\b(site|navegador|chrome|browser|pesquis\w*\s+no\s+google|youtube|gmail|github\.com)\b",
+        baixo,
+    ):
+        return (
+            {
+                "id": oid,
+                "tipo": "browser",
+                "modelo": mod,
+                "instrucao": msg,
+            },
+            "Executar navegação autônoma no Chrome (Browser v2).",
+        )
+
+    # 4) Código / Desenvolvimento
+    if re.search(
+        r"\b(crie\s+(?:um\s+)?(?:projeto|app|site|script|api)|program\w*|c[óo]digo|"
+        r"refator\w*|corrij\w*\s+(?:o\s+)?(?:bug|c[óo]digo)|rodar\s+testes|pytest|git\s+push)\b",
+        baixo,
+    ):
+        pub_git = bool(re.search(r"\b(publicar|git\s+push|github|abrir\s+pr)\b", baixo))
+        return (
+            {
+                "id": oid,
+                "tipo": "codigo",
+                "modelo": mod,
+                "instrucao": msg,
+                "publicar_git": pub_git,
+            },
+            "Acionar Coding Engine no workspace local.",
+        )
+
+    # 5) System Guardian
+    if re.search(r"\b(processos|apps\s+abertos|defender|antiv[íi]rus|conex[õo]es\s+de\s+rede|desinstal\w*)\b", baixo):
+        if "processo" in baixo:
+            acao_g = "processos"
+        elif "defender" in baixo or "antiv" in baixo:
+            acao_g = "status_defender"
+        elif "conex" in baixo:
+            acao_g = "conexoes"
+        else:
+            acao_g = "listar_apps"
+        return (
+            {
+                "id": oid,
+                "tipo": "system_guardian",
+                "modelo": mod,
+                "acao": acao_g,
+            },
+            f"Consultar diagnóstico via System Guardian ({acao_g}).",
+        )
+
+    # 6) WhatsApp direto
+    m_wpp = re.search(
+        r"whatsapp\s+(?:para\s+)?([A-Za-z0-9À-ÿ _+-]{2,40})\s*[:,-]\s*(.+)$",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_wpp:
+        return (
+            {
+                "id": oid,
+                "tipo": "whatsapp_direto",
+                "modelo": mod,
+                "destinatario": m_wpp.group(1).strip(),
+                "mensagem": m_wpp.group(2).strip(),
+            },
+            f"Enviar WhatsApp para {m_wpp.group(1).strip()}.",
+        )
+
+    # 7) Padrão: Desktop Jarvis (controle nativo + Screen Shield + apps)
+    payload: dict[str, Any] = {
+        "id": oid,
+        "tipo": "desktop_jarvis",
+        "modelo": mod,
+        "instrucao": msg,
+    }
+    if re.search(r"\b(bloque\w*|screen\s*shield|tranc\w*)\b", baixo):
+        payload["modo_bloqueio"] = "logico"
+    return payload, "Executar instrução no Desktop Jarvis."
+
+
+# --------------------------------------------------------------------------- #
+# Núcleo de Serviço do Control Plane
+# --------------------------------------------------------------------------- #
+
+class ControlPlaneService:
+    """Orquestra estado, fila, EventBus, conversas, mídia e segurança."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        event_bus: EventBus | None = None,
+        llm_client: LLMClient | None = None,
+        executor: Any | None = None,
+        auto_dispatch: bool = True,
+    ) -> None:
+        self.config = config
+        self.config.ensure_dirs()
+        self.bus = event_bus or get_event_bus()
+        self.llm = llm_client or LLMClient(config)
+        self.queue_processor = QueueProcessor(config, executor=executor)
+        self.reporter = self.queue_processor.reporter
+        self.rate_limiter = AuthRateLimiter()
+        self.auto_dispatch = auto_dispatch
+
+        self._conv_path = config.state_dir / "conversations.json"
+        self._conv_lock = threading.Lock()
+        self._dispatch_queue: queue_lib.Queue[Path | None] = queue_lib.Queue()
+        self._stop_event = threading.Event()
+        self._worker_thread: threading.Thread | None = None
+
+    def start_worker(self) -> None:
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    item = self._dispatch_queue.get(timeout=0.5)
+                except queue_lib.Empty:
+                    continue
+                if item is None:
+                    break
+                try:
+                    self.queue_processor.processar_arquivo(item)
+                except Exception:  # noqa: BLE001
+                    log.exception("ControlPlane worker falhou ao processar %s", item)
+                finally:
+                    self._dispatch_queue.task_done()
+
+        self._worker_thread = threading.Thread(
+            target=_loop,
+            name="climo-control-worker",
+            daemon=True,
+        )
+        self._worker_thread.start()
+
+    def stop_worker(self) -> None:
+        self._stop_event.set()
+        self._dispatch_queue.put(None)
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=3)
+
+    # -- Autenticação -------------------------------------------------------
+
+    def extract_token(self, authorization: str = "", query_token: str = "") -> str:
+        auth = (authorization or "").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return (query_token or "").strip()
+
+    def verify_auth(
+        self,
+        *,
+        authorization: str = "",
+        query_token: str = "",
+        body_token: str = "",
+        client_ip: str = "local",
+    ) -> tuple[bool, int, str]:
+        if self.rate_limiter.is_blocked(client_ip):
+            return False, 429, "Muitas tentativas de autenticação. Aguarde alguns segundos."
+        esperado = (self.config.inbox_token or "").strip()
+        if not esperado:
+            return False, 401, "INBOX_TOKEN não configurado no servidor."
+        informado = (body_token or "").strip() or self.extract_token(authorization, query_token)
+        if not informado or not hmac.compare_digest(informado, esperado):
+            self.rate_limiter.record_failure(client_ip)
+            return False, 401, "Token ausente ou inválido."
+        self.rate_limiter.clear(client_ip)
+        return True, 200, ""
+
+    # -- Saúde & Diagnóstico ------------------------------------------------
+
+    def health_payload(self) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "servico": "climo-control",
+            "versao": __version__,
+            "modo_seguranca": self.config.modo_seguranca,
+            "seguranca_restrita": bool(self.config.seguranca_restrita),
+            "default_model": self.config.default_model,
+            "auth_required": bool(self.config.inbox_token),
+        }
+
+    # -- Conversas persistidas ----------------------------------------------
+
+    def _ler_conversas(self) -> list[dict[str, Any]]:
+        if not self._conv_path.exists():
+            return []
+        try:
+            dados = json.loads(self._conv_path.read_text(encoding="utf-8"))
+            if isinstance(dados, list):
+                return [d for d in dados if isinstance(d, dict)]
+        except (json.JSONDecodeError, OSError):
+            pass
+        return []
+
+    def _gravar_conversas(self, msgs: list[dict[str, Any]]) -> None:
+        self._conv_path.parent.mkdir(parents=True, exist_ok=True)
+        recortado = msgs[-120:]
+        tmp = self._conv_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(recortado, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self._conv_path)
+
+    def get_conversations(self, conversation_id: str = "") -> list[dict[str, Any]]:
+        with self._conv_lock:
+            itens = self._ler_conversas()
+        if conversation_id:
+            itens = [m for m in itens if m.get("conversation_id", "default") == conversation_id]
+        return itens
+
+    def _append_message(self, entry: dict[str, Any]) -> dict[str, Any]:
+        with self._conv_lock:
+            itens = self._ler_conversas()
+            itens.append(entry)
+            self._gravar_conversas(itens)
+        return entry
+
+    # -- Fila / Despacho ----------------------------------------------------
+
+    def enqueue_order_dict(
+        self,
+        payload: dict[str, Any],
+        *,
+        dispatch: bool | None = None,
+        source: str = "control_plane",
+    ) -> tuple[Order, Path]:
+        ordem = Order.parse(payload)
+        self.config.ensure_dirs()
+        destino = self.config.queue_dir / f"{safe_filename(ordem.id)}.json"
+        conteudo = json.dumps(payload, ensure_ascii=False, indent=2)
+        fd = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(conteudo)
+        except Exception:
+            destino.unlink(missing_ok=True)
+            raise
+
+        self.bus.emit_queued(
+            ordem.id,
+            tipo=ordem.tipo,
+            modelo=ordem.modelo,
+            resumo=ordem.resumo,
+            source=source,
+        )
+        should_dispatch = self.auto_dispatch if dispatch is None else dispatch
+        if should_dispatch:
+            self.start_worker()
+            self._dispatch_queue.put(destino)
+        return ordem, destino
+
+    # -- Chat Natural -------------------------------------------------------
+
+    def _construir_ordem_nl(
+        self,
+        mensagem: str,
+        *,
+        modelo: str = "",
+        history: list[dict[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        mod = (modelo or self.config.default_model or "auto").strip().lower()
+        if mod not in MODELOS:
+            mod = self.config.default_model if self.config.default_model in MODELOS else "auto"
+
+        # Tenta usar o roteador LLM quando houver provedor configurado/ativo
+        tem_llm = False
+        try:
+            tem_llm = bool(self.llm.cloud_configured() or self.llm.ollama_available())
+        except Exception:  # noqa: BLE001
+            tem_llm = False
+
+        if tem_llm:
+            try:
+                contexto = "\n".join(
+                    f"{m.get('role')}: {str(m.get('text') or '')[:220]}"
+                    for m in (history or [])[-4:]
+                )
+                prompt = (
+                    (f"Histórico recente:\n{contexto}\n\n" if contexto else "")
+                    + f"Pedido atual do usuário:\n{mensagem}"
+                )
+                bruto = self.llm.complete_json(
+                    prompt,
+                    sistema=_PROMPT_NL_TO_ORDER,
+                    chave=mod,
+                    max_tokens=700,
+                )
+                if isinstance(bruto, dict):
+                    ordem_cand = bruto.get("ordem") if isinstance(bruto.get("ordem"), dict) else bruto
+                    ordem_cand = dict(ordem_cand)
+                    if not ordem_cand.get("id"):
+                        ordem_cand["id"] = _novo_id("chat")
+                    if not ordem_cand.get("modelo"):
+                        ordem_cand["modelo"] = mod
+                    # Garante validade pelo schema oficial
+                    Order.parse(ordem_cand)
+                    explicacao = str(bruto.get("explicacao") or f"Ordem '{ordem_cand['tipo']}' planejada via IA.")
+                    return ordem_cand, explicacao
+            except (LLMError, OrderValidationError, Exception) as exc:  # noqa: BLE001
+                log.debug("Fallback determinístico no parser NL (%s)", exc)
+
+        return _nlp_para_ordem_deterministica(mensagem, modelo=mod)
+
+    def handle_chat(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        mensagem = str(
+            payload.get("message")
+            or payload.get("mensagem")
+            or payload.get("prompt")
+            or ""
+        ).strip()
+        conversation_id = str(payload.get("conversation_id") or "default").strip() or "default"
+        modelo = str(payload.get("modelo") or self.config.default_model or "auto").strip().lower()
+        confirmar = bool(payload.get("confirmar", False))
+        pending_order = payload.get("pending_order")
+        dispatch_override = payload.get("executar_agora")
+
+        if not mensagem and not isinstance(pending_order, Mapping):
+            return 400, {"erro": "Informe uma mensagem em linguagem natural."}
+
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        history = self.get_conversations(conversation_id)
+
+        if mensagem:
+            self._append_message(
+                {
+                    "id": _novo_id("msg"),
+                    "conversation_id": conversation_id,
+                    "role": "user",
+                    "text": mensagem,
+                    "timestamp": now_iso,
+                }
+            )
+
+        if isinstance(pending_order, Mapping):
+            ordem_dict = dict(pending_order)
+            if not ordem_dict.get("id"):
+                ordem_dict["id"] = _novo_id("chat")
+            explicacao = f"Execução confirmada para ordem '{ordem_dict.get('tipo', '?')}'."
+        else:
+            ordem_dict, explicacao = self._construir_ordem_nl(
+                mensagem,
+                modelo=modelo,
+                history=history,
+            )
+
+        try:
+            ordem_validada = Order.parse(ordem_dict)
+        except OrderValidationError as exc:
+            err_msg = {
+                "id": _novo_id("msg"),
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "text": "Não consegui estruturar uma ordem válida: " + "; ".join(exc.erros),
+                "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "error": True,
+            }
+            self._append_message(err_msg)
+            return 422, {"ok": False, "erro": "ordem inválida", "problemas": exc.erros, "message": err_msg}
+
+        destrutiva, motivo_destrutivo = detectar_acao_destrutiva(ordem_dict, user_text=mensagem)
+        if destrutiva and not confirmar:
+            assist_msg = {
+                "id": _novo_id("msg"),
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "text": f"Confirmação necessária antes de executar: {motivo_destrutivo}",
+                "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "confirmation_required": True,
+                "confirmation_reason": motivo_destrutivo,
+                "order": ordem_dict,
+                "plan": explicacao,
+                "engine": engine_label_for_tipo(ordem_validada.tipo),
+                "modelo": ordem_validada.modelo,
+            }
+            self._append_message(assist_msg)
+            return 200, {
+                "ok": True,
+                "requires_confirmation": True,
+                "confirmation_reason": motivo_destrutivo,
+                "plan": explicacao,
+                "order": ordem_dict,
+                "message": assist_msg,
+            }
+
+        try:
+            ordem, destino = self.enqueue_order_dict(
+                ordem_dict,
+                dispatch=bool(dispatch_override) if dispatch_override is not None else None,
+                source="chat",
+            )
+        except FileExistsError:
+            ordem_dict["id"] = _novo_id("chat")
+            ordem, destino = self.enqueue_order_dict(
+                ordem_dict,
+                dispatch=bool(dispatch_override) if dispatch_override is not None else None,
+                source="chat",
+            )
+
+        assist_msg = {
+            "id": _novo_id("msg"),
+            "conversation_id": conversation_id,
+            "role": "assistant",
+            "text": explicacao,
+            "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "task_id": ordem.id,
+            "order": ordem_dict,
+            "plan": explicacao,
+            "engine": engine_label_for_tipo(ordem.tipo),
+            "modelo": ordem.modelo,
+            "status": "NA_FILA",
+        }
+        self._append_message(assist_msg)
+        return 200, {
+            "ok": True,
+            "requires_confirmation": False,
+            "task_id": ordem.id,
+            "plan": explicacao,
+            "engine": engine_label_for_tipo(ordem.tipo),
+            "order": ordem_dict,
+            "arquivo": destino.name,
+            "message": assist_msg,
+        }
+
+    # -- Tarefas & Telemetria -----------------------------------------------
+
+    def _ler_status_disco(self) -> dict[str, Any]:
+        status_file = self.config.state_dir / "status.json"
+        if not status_file.exists():
+            return {}
+        try:
+            dados = json.loads(status_file.read_text(encoding="utf-8"))
+            return dados if isinstance(dados, dict) else {}
+        except (json.JSONDecodeError, OSError):
+            return {}
+
+    def list_tasks(self) -> list[dict[str, Any]]:
+        disco = self._ler_status_disco()
+        vivos = {t["id"]: t for t in self.bus.list_tasks()}
+        combinados: dict[str, dict[str, Any]] = {}
+
+        for tid, item in disco.items():
+            arts = [str(a) for a in (item.get("artefatos") or [])]
+            combinados[tid] = {
+                **item,
+                "state": "completed" if item.get("status") == "SUCESSO" else "failed",
+                "engine": (item.get("meta") or {}).get("engine") or engine_label_for_tipo(str(item.get("tipo") or "")),
+                "steps": vivos.get(tid, {}).get("steps", []),
+                "media": self._mapear_artefatos_seguros(arts),
+                "atualizado_em": item.get("fim") or item.get("inicio") or "",
+            }
+
+        for tid, live in vivos.items():
+            if tid not in combinados or live.get("state") in {"queued", "running"}:
+                live_copy = dict(live)
+                live_copy["media"] = self._mapear_artefatos_seguros(live.get("artefatos") or [])
+                combinados[tid] = live_copy
+
+        lista = list(combinados.values())
+        lista.sort(key=lambda t: str(t.get("atualizado_em") or t.get("fim") or t.get("inicio") or ""), reverse=True)
+        return lista
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        tid = (task_id or "").strip()
+        for t in self.list_tasks():
+            if t.get("id") == tid:
+                relatorio_md = self.config.reports_dir / f"relatorio_{safe_filename(tid)}.md"
+                if relatorio_md.is_file():
+                    try:
+                        t["report_markdown"] = relatorio_md.read_text(encoding="utf-8")[:16000]
+                    except OSError:
+                        pass
+                return t
+        return None
+
+    def cancel_task(self, task_id: str) -> tuple[int, dict[str, Any]]:
+        tid = (task_id or "").strip()
+        if not tid:
+            return 400, {"erro": "ID de tarefa inválido."}
+        ok = self.bus.request_cancel(tid, reason="Cancelamento solicitado via Central de Controle")
+        # Remove arquivo ainda pendente na fila local, se ainda não foi reivindicado
+        pendente = self.config.queue_dir / f"{safe_filename(tid)}.json"
+        if pendente.is_file():
+            try:
+                pendente.unlink(missing_ok=True)
+                self.bus.emit_finished(
+                    tid,
+                    tipo="cancelada",
+                    status="ERRO",
+                    modelo="-",
+                    duracao_s=0.0,
+                    erro="CancelledTaskError: Cancelada antes de iniciar.",
+                )
+            except OSError:
+                pass
+        return 200, {"ok": ok, "id": tid, "cancel_requested": True}
+
+    def _mapear_artefatos_seguros(self, artefatos: list[str]) -> list[dict[str, str]]:
+        saida: list[dict[str, str]] = []
+        reports_resolved = self.config.reports_dir.resolve()
+        for raw in artefatos:
+            p = Path(str(raw))
+            nome = p.name
+            if not nome:
+                continue
+            ext = p.suffix.lower()
+            candidato = self.config.reports_dir / safe_filename(nome)
+            na_pasta_reports = candidato.is_file() and is_within(candidato, [reports_resolved])
+            url = f"/api/media/{candidato.name}" if (na_pasta_reports and ext in MEDIA_EXTS) else ""
+            kind = "image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"} else (
+                "video" if ext in {".mp4", ".webm"} else ("report" if ext == ".md" else "artifact")
+            )
+            saida.append({"name": nome, "kind": kind, "url": url})
+        return saida
+
+    # -- Mídia em REPORTS_DIR (com HTTP Range) ------------------------------
+
+    def list_media(self) -> list[dict[str, Any]]:
+        self.config.reports_dir.mkdir(parents=True, exist_ok=True)
+        itens: list[dict[str, Any]] = []
+        for arq in sorted(
+            self.config.reports_dir.iterdir(),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0,
+            reverse=True,
+        ):
+            if not arq.is_file():
+                continue
+            ext = arq.suffix.lower()
+            if ext not in MEDIA_EXTS:
+                continue
+            if ext == ".md" and arq.name == "status_geral.md":
+                continue
+            kind = (
+                "video"
+                if ext in {".mp4", ".webm"}
+                else ("image" if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif"} else "report")
+            )
+            st = arq.stat()
+            itens.append(
+                {
+                    "name": arq.name,
+                    "kind": kind,
+                    "size_bytes": st.st_size,
+                    "modified_at": datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds"),
+                    "url": f"/api/media/{arq.name}",
+                }
+            )
+        return itens[:120]
+
+    def resolve_media_path(self, raw_filename: str) -> tuple[int, Path | None, str]:
+        try:
+            nome = validar_nome_midia(raw_filename)
+        except ValueError as exc:
+            return 400, None, str(exc)
+
+        base = self.config.reports_dir.resolve()
+        alvo = (base / nome).resolve()
+        if not is_within(alvo, [base]) or alvo.parent != base:
+            return 403, None, "Acesso negado fora de REPORTS_DIR."
+        if not alvo.is_file():
+            return 404, None, "Mídia não encontrada."
+        return 200, alvo, ""
+
+    def media_mime(self, path: Path) -> str:
+        ext = path.suffix.lower()
+        if ext in MIME_OVERRIDES:
+            return MIME_OVERRIDES[ext]
+        guess, _ = mimetypes.guess_type(str(path))
+        return guess or "application/octet-stream"
+
+    # -- Skills, Modelos, Screen Shield, Settings ---------------------------
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        return [s.to_dict() for s in SkillMemory(self.config).listar()]
+
+    def models_status(self) -> dict[str, Any]:
+        info = self.llm.describe()
+        info["default_model"] = self.config.default_model
+        info["available_choices"] = list(MODELOS)
+        return info
+
+    def get_settings(self) -> dict[str, Any]:
+        return {
+            "seguranca_restrita": bool(self.config.seguranca_restrita),
+            "modo_seguranca": "Restrito" if self.config.seguranca_restrita else "Autônomo",
+            "default_model": self.config.default_model,
+            "token_economy_modo": bool(self.config.token_economy_modo),
+            "host": self.config.inbox_host,
+            "port": self.config.inbox_port,
+        }
+
+    def update_settings(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if "seguranca_restrita" in payload:
+            restrito = bool(payload["seguranca_restrita"])
+            self.config.seguranca_restrita = restrito
+            os.environ["SEGURANCA_RESTRITA"] = "true" if restrito else "false"
+        if "default_model" in payload:
+            cand = str(payload["default_model"] or "").strip().lower()
+            if cand in MODELOS:
+                self.config.default_model = cand
+        if "token_economy_modo" in payload:
+            self.config.token_economy_modo = bool(payload["token_economy_modo"])
+        return self.get_settings()
+
+    def screen_shield_state(self) -> dict[str, Any]:
+        estado = ler_estado_shield(self.config)
+        return {k: v for k, v in estado.items() if k not in {"pin_hash", "salt"}}
+
+    def unlock_screen_shield(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        pin = str(payload.get("pin") or "")
+        forcar = bool(payload.get("forcar", False))
+        try:
+            res = desbloquear_screen_shield(self.config, pin=pin, forcar=forcar)
+            clean = {k: v for k, v in res.items() if k not in {"pin_hash", "salt"}}
+            return 200, {"ok": True, "shield": clean}
+        except ScreenShieldError as exc:
+            return 403, {"ok": False, "erro": str(exc)}
+
+    def lock_screen_shield(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        motivo = str(payload.get("motivo") or "Bloqueio acionado pela Central Web")
+        pin = str(payload.get("pin") or "")
+        res = ativar_screen_shield(self.config, motivo=motivo, pin=pin, lancar_overlay=False)
+        return 200, {"ok": True, "shield": res}
+
+
+# --------------------------------------------------------------------------- #
+# Aplicação FastAPI (runtime principal)
+# --------------------------------------------------------------------------- #
+
+def create_app(
+    config: Config | None = None,
+    *,
+    service: ControlPlaneService | None = None,
+    ui_dist_dir: Path | None = None,
+) -> Any:
+    """Cria a instância FastAPI completa (API REST + WS /ws/events + Control UI)."""
+    if not FASTAPI_AVAILABLE:
+        raise RuntimeError(
+            "FastAPI não está instalado neste ambiente. Instale com: pip install fastapi uvicorn[standard]"
+        )
+
+    cfg = config or get_config()
+    svc = service or ControlPlaneService(cfg)
+    dist_dir = ui_dist_dir or CONTROL_UI_DIST
+
+    app = FastAPI(title="Climo Control Plane", version=__version__)
+    app.state.service = svc
+
+    @app.on_event("startup")
+    async def _on_startup() -> None:
+        if svc.auto_dispatch:
+            svc.start_worker()
+
+    @app.on_event("shutdown")
+    async def _on_shutdown() -> None:
+        svc.stop_worker()
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith("/api/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
+
+    async def require_auth(
+        request: Request,
+        authorization: str = Header(default=""),
+        token: str = Query(default=""),
+    ) -> None:
+        client_ip = request.client.host if request.client else "local"
+        ok, code, err = svc.verify_auth(
+            authorization=authorization,
+            query_token=token,
+            client_ip=client_ip,
+        )
+        if not ok:
+            raise _FastAPIAuthError(code, err)
+
+    class _FastAPIAuthError(Exception):
+        def __init__(self, status_code: int, message: str) -> None:
+            self.status_code = status_code
+            self.message = message
+
+    @app.exception_handler(_FastAPIAuthError)
+    async def _auth_exc_handler(_request: Request, exc: _FastAPIAuthError):
+        return JSONResponse(status_code=exc.status_code, content={"erro": exc.message})
+
+    # -- Health -------------------------------------------------------------
+
+    @app.get("/health")
+    @app.get("/api/health")
+    async def api_health():
+        return svc.health_payload()
+
+    # -- Compatibilidade /ordem --------------------------------------------
+
+    @app.post("/ordem")
+    async def api_ordem(request: Request, authorization: str = Header(default="")):
+        raw_bytes = await request.body()
+        if len(raw_bytes) > MAX_CORPO:
+            return JSONResponse(status_code=413, content={"erro": f"corpo maior que {MAX_CORPO} bytes"})
+        if not raw_bytes:
+            return JSONResponse(status_code=400, content={"erro": "corpo vazio"})
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            return JSONResponse(status_code=400, content={"erro": f"JSON inválido: {exc}"})
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"erro": "o corpo deve ser um objeto JSON"})
+
+        body_token = str(payload.pop("token", "") or "")
+        client_ip = request.client.host if request.client else "local"
+        ok, code, err = svc.verify_auth(authorization=authorization, body_token=body_token, client_ip=client_ip)
+        if not ok:
+            return JSONResponse(status_code=code, content={"erro": err})
+
+        try:
+            ordem, destino = svc.enqueue_order_dict(payload, source="ordem")
+        except OrderValidationError as exc:
+            return JSONResponse(status_code=422, content={"erro": "ordem inválida", "problemas": exc.erros})
+        except FileExistsError:
+            return JSONResponse(status_code=409, content={"erro": "já existe uma ordem pendente com este id", "id": payload.get("id")})
+        return {"ok": True, "id": ordem.id, "arquivo": str(destino)}
+
+    # -- Chat Natural -------------------------------------------------------
+
+    @app.get("/api/chat", dependencies=[Depends(require_auth)])
+    async def api_get_chat(conversation_id: str = Query(default="default")):
+        return {"messages": svc.get_conversations(conversation_id)}
+
+    @app.post("/api/chat", dependencies=[Depends(require_auth)])
+    async def api_post_chat(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "Payload JSON inválido."})
+        code, data = svc.handle_chat(body)
+        return JSONResponse(status_code=code, content=data)
+
+    # -- Tarefas & Cancelamento ---------------------------------------------
+
+    @app.get("/api/tasks", dependencies=[Depends(require_auth)])
+    async def api_list_tasks():
+        return {"tasks": svc.list_tasks()}
+
+    @app.get("/api/tasks/{task_id}", dependencies=[Depends(require_auth)])
+    async def api_get_task(task_id: str):
+        task = svc.get_task(task_id)
+        if task is None:
+            return JSONResponse(status_code=404, content={"erro": "Tarefa não encontrada."})
+        return {"task": task}
+
+    @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_auth)])
+    async def api_cancel_task(task_id: str):
+        code, data = svc.cancel_task(task_id)
+        return JSONResponse(status_code=code, content=data)
+
+    # -- Mídia + HTTP Range -------------------------------------------------
+
+    @app.get("/api/media", dependencies=[Depends(require_auth)])
+    async def api_list_media():
+        return {"media": svc.list_media()}
+
+    @app.get("/api/media/{filename:path}", dependencies=[Depends(require_auth)])
+    async def api_get_media(filename: str, request: Request):
+        code, path, err = svc.resolve_media_path(filename)
+        if code != 200 or path is None:
+            return JSONResponse(status_code=code, content={"erro": err})
+
+        total = path.stat().st_size
+        mime = svc.media_mime(path)
+        range_hdr = request.headers.get("range") or request.headers.get("Range") or ""
+        if range_hdr:
+            parsed = parse_http_range(range_hdr, total)
+            if parsed is None:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
+                )
+            start, end = parsed
+            length = end - start + 1
+
+            def _iter_slice():
+                with path.open("rb") as fh:
+                    fh.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = fh.read(min(64 * 1024, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        yield chunk
+
+            return StreamingResponse(
+                _iter_slice(),
+                status_code=206,
+                media_type=mime,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(length),
+                },
+            )
+
+        return FileResponse(
+            path,
+            media_type=mime,
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(total)},
+        )
+
+    # -- Skills, Modelos, Settings, Screen Shield ---------------------------
+
+    @app.get("/api/skills", dependencies=[Depends(require_auth)])
+    async def api_skills():
+        return {"skills": svc.list_skills()}
+
+    @app.get("/api/models", dependencies=[Depends(require_auth)])
+    async def api_models():
+        return svc.models_status()
+
+    @app.get("/api/settings", dependencies=[Depends(require_auth)])
+    async def api_get_settings():
+        return svc.get_settings()
+
+    @app.post("/api/settings", dependencies=[Depends(require_auth)])
+    async def api_post_settings(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        return svc.update_settings(body)
+
+    @app.get("/api/screen-shield", dependencies=[Depends(require_auth)])
+    async def api_get_shield():
+        return {"shield": svc.screen_shield_state()}
+
+    @app.post("/api/screen-shield/unlock", dependencies=[Depends(require_auth)])
+    async def api_unlock_shield(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.unlock_screen_shield(body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/screen-shield/lock", dependencies=[Depends(require_auth)])
+    async def api_lock_shield(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.lock_screen_shield(body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    # -- WebSocket /ws/events -----------------------------------------------
+
+    @app.websocket("/ws/events")
+    async def ws_events(websocket: WebSocket):
+        auth_hdr = websocket.headers.get("authorization", "")
+        query_tok = websocket.query_params.get("token", "")
+        client_ip = websocket.client.host if websocket.client else "local"
+        ok, _code, _err = svc.verify_auth(
+            authorization=auth_hdr,
+            query_token=query_tok,
+            client_ip=client_ip,
+        )
+        if not ok:
+            await websocket.close(code=4401)
+            return
+
+        await websocket.accept()
+        loop = asyncio.get_running_loop()
+        q = svc.bus.subscribe_async(loop)
+        try:
+            await websocket.send_json(
+                {
+                    "type": "hello",
+                    "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "events": svc.bus.recent_events(40),
+                    "shield": svc.screen_shield_state(),
+                }
+            )
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=25.0)
+                    await websocket.send_json(ev)
+                except asyncio.TimeoutError:
+                    await websocket.send_json({"type": "ping", "ts": time.time()})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            svc.bus.unsubscribe_async(loop, q)
+
+    # -- Control UI Estáticos (dist/) ---------------------------------------
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "ws/events":
+            return JSONResponse(status_code=404, content={"erro": "Rota não encontrada."})
+        if dist_dir.is_dir():
+            rel = full_path.lstrip("/") or "index.html"
+            candidato = (dist_dir / rel).resolve()
+            if is_within(candidato, [dist_dir.resolve()]) and candidato.is_file():
+                return FileResponse(candidato, media_type=svc.media_mime(candidato))
+            index_html = dist_dir / "index.html"
+            if index_html.is_file():
+                return FileResponse(index_html, media_type="text/html; charset=utf-8")
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "ok",
+                "mensagem": "Control UI ainda não compilada. Rode 'npm run build' em source/control-ui.",
+            },
+        )
+
+    return app
+
+
+# --------------------------------------------------------------------------- #
+# Fallback Stdlib HTTP + RFC 6455 WebSocket (quando FastAPI não instalado)
+# --------------------------------------------------------------------------- #
+
+_WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _ws_encode_text(text: str) -> bytes:
+    payload = text.encode("utf-8")
+    length = len(payload)
+    if length < 126:
+        header = struct.pack("!BB", 0x81, length)
+    elif length < 65536:
+        header = struct.pack("!BBH", 0x81, 126, length)
+    else:
+        header = struct.pack("!BBQ", 0x81, 127, length)
+    return header + payload
+
+
+class FallbackControlHandler(BaseHTTPRequestHandler):
+    """Handler HTTP/WS compatível quando FastAPI/Uvicorn não estão presentes."""
+
+    server_version = "ClimoControl/2.0"
+    timeout = 30
+    protocol_version = "HTTP/1.1"
+    service: ControlPlaneService = None  # type: ignore[assignment]
+    ui_dist_dir: Path = CONTROL_UI_DIST
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        log.debug("[control] %s - " + fmt, self.address_string(), *args)
+
+    def _client_ip(self) -> str:
+        return self.client_address[0] if self.client_address else "local"
+
+    def _send_bytes(
+        self,
+        code: int,
+        data: bytes,
+        mime: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def _send_json(self, code: int, payload: Any) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(code, raw, "application/json; charset=utf-8")
+
+    def _auth_or_401(self, query_token: str = "", body_token: str = "") -> bool:
+        ok, code, err = self.service.verify_auth(
+            authorization=self.headers.get("Authorization") or "",
+            query_token=query_token,
+            body_token=body_token,
+            client_ip=self._client_ip(),
+        )
+        if not ok:
+            self._send_json(code, {"erro": err})
+            return False
+        return True
+
+    def _read_json_body(self) -> tuple[bool, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._send_json(400, {"erro": "corpo vazio"})
+            return False, None
+        if length > MAX_CORPO:
+            self._send_json(413, {"erro": f"corpo maior que {MAX_CORPO} bytes"})
+            return False, None
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            return True, json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self._send_json(400, {"erro": f"JSON inválido: {exc}"})
+            return False, None
+
+    def _handle_websocket(self, query: dict[str, list[str]]) -> None:
+        ws_key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not ws_key:
+            self._send_json(400, {"erro": "Sec-WebSocket-Key ausente"})
+            return
+        q_tok = (query.get("token") or [""])[0]
+        ok, code, err = self.service.verify_auth(
+            authorization=self.headers.get("Authorization") or "",
+            query_token=q_tok,
+            client_ip=self._client_ip(),
+        )
+        if not ok:
+            self._send_json(code, {"erro": err})
+            return
+
+        accept = base64.b64encode(
+            hashlib.sha1((ws_key.strip() + _WS_MAGIC).encode("ascii")).digest()
+        ).decode("ascii")
+        resp_hdr = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode("ascii")
+        self.connection.sendall(resp_hdr)
+        self.connection.settimeout(1.0)
+
+        ev_queue: queue_lib.Queue[dict[str, Any]] = queue_lib.Queue(maxsize=200)
+
+        def _on_ev(ev: dict[str, Any]) -> None:
+            try:
+                ev_queue.put_nowait(ev)
+            except queue_lib.Full:
+                pass
+
+        self.service.bus.subscribe(_on_ev)
+        try:
+            hello = json.dumps(
+                {
+                    "type": "hello",
+                    "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "events": self.service.bus.recent_events(40),
+                    "shield": self.service.screen_shield_state(),
+                },
+                ensure_ascii=False,
+            )
+            self.connection.sendall(_ws_encode_text(hello))
+            last_ping = time.monotonic()
+            while True:
+                try:
+                    ev = ev_queue.get(timeout=0.5)
+                    self.connection.sendall(_ws_encode_text(json.dumps(ev, ensure_ascii=False)))
+                except queue_lib.Empty:
+                    if time.monotonic() - last_ping > 20.0:
+                        self.connection.sendall(_ws_encode_text(json.dumps({"type": "ping", "ts": time.time()})))
+                        last_ping = time.monotonic()
+                    # Detecta fechamento pelo cliente de forma portável (Windows/Linux)
+                    try:
+                        import select
+
+                        rlist, _, _ = select.select([self.connection], [], [], 0)
+                        if rlist:
+                            peek = self.connection.recv(2, socket.MSG_PEEK)
+                            if peek == b"":
+                                break
+                            if peek and (peek[0] & 0x0F) == 0x8:
+                                break
+                    except OSError:
+                        break
+        except (OSError, BrokenPipeError):
+            pass
+        finally:
+            self.service.bus.unsubscribe(_on_ev)
+            self.close_connection = True
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        q_tok = (query.get("token") or [""])[0]
+
+        if path == "/ws/events" and (self.headers.get("Upgrade") or "").lower() == "websocket":
+            self._handle_websocket(query)
+            return
+
+        if path in {"/health", "/api/health"}:
+            self._send_json(200, self.service.health_payload())
+            return
+
+        if path.startswith("/api/"):
+            if not self._auth_or_401(query_token=q_tok):
+                return
+
+            if path == "/api/chat":
+                cid = (query.get("conversation_id") or ["default"])[0]
+                self._send_json(200, {"messages": self.service.get_conversations(cid)})
+                return
+            if path == "/api/tasks":
+                self._send_json(200, {"tasks": self.service.list_tasks()})
+                return
+            if path.startswith("/api/tasks/"):
+                tid = urllib.parse.unquote(path[len("/api/tasks/"):]).strip("/")
+                task = self.service.get_task(tid)
+                if task is None:
+                    self._send_json(404, {"erro": "Tarefa não encontrada."})
+                else:
+                    self._send_json(200, {"task": task})
+                return
+            if path == "/api/media":
+                self._send_json(200, {"media": self.service.list_media()})
+                return
+            if path.startswith("/api/media/"):
+                raw_name = path[len("/api/media/"):]
+                code, media_path, err = self.service.resolve_media_path(raw_name)
+                if code != 200 or media_path is None:
+                    self._send_json(code, {"erro": err})
+                    return
+                total = media_path.stat().st_size
+                mime = self.service.media_mime(media_path)
+                range_hdr = self.headers.get("Range") or self.headers.get("range") or ""
+                if range_hdr:
+                    parsed_range = parse_http_range(range_hdr, total)
+                    if parsed_range is None:
+                        self._send_bytes(
+                            416,
+                            b"",
+                            mime,
+                            {"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
+                        )
+                        return
+                    start, end = parsed_range
+                    with media_path.open("rb") as fh:
+                        fh.seek(start)
+                        slice_bytes = fh.read(end - start + 1)
+                    self._send_bytes(
+                        206,
+                        slice_bytes,
+                        mime,
+                        {
+                            "Content-Range": f"bytes {start}-{end}/{total}",
+                            "Accept-Ranges": "bytes",
+                        },
+                    )
+                    return
+                self._send_bytes(200, media_path.read_bytes(), mime, {"Accept-Ranges": "bytes"})
+                return
+            if path == "/api/skills":
+                self._send_json(200, {"skills": self.service.list_skills()})
+                return
+            if path == "/api/models":
+                self._send_json(200, self.service.models_status())
+                return
+            if path == "/api/settings":
+                self._send_json(200, self.service.get_settings())
+                return
+            if path == "/api/screen-shield":
+                self._send_json(200, {"shield": self.service.screen_shield_state()})
+                return
+            self._send_json(404, {"erro": "Rota não encontrada."})
+            return
+
+        # SPA estática em dist/
+        if self.ui_dist_dir.is_dir():
+            rel = path.lstrip("/") or "index.html"
+            candidato = (self.ui_dist_dir / rel).resolve()
+            if is_within(candidato, [self.ui_dist_dir.resolve()]) and candidato.is_file():
+                self._send_bytes(200, candidato.read_bytes(), self.service.media_mime(candidato))
+                return
+            idx = self.ui_dist_dir / "index.html"
+            if idx.is_file():
+                self._send_bytes(200, idx.read_bytes(), "text/html; charset=utf-8")
+                return
+
+        self._send_json(
+            200,
+            {"status": "ok", "mensagem": "Control UI não compilada em dist/."},
+        )
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        if path == "/ordem":
+            ok_body, payload = self._read_json_body()
+            if not ok_body:
+                return
+            if not isinstance(payload, dict):
+                self._send_json(400, {"erro": "o corpo deve ser um objeto JSON"})
+                return
+            body_tok = str(payload.pop("token", "") or "")
+            if not self._auth_or_401(body_token=body_tok):
+                return
+            try:
+                ordem, destino = self.service.enqueue_order_dict(payload, source="ordem")
+            except OrderValidationError as exc:
+                self._send_json(422, {"erro": "ordem inválida", "problemas": exc.erros})
+                return
+            except FileExistsError:
+                self._send_json(409, {"erro": "já existe uma ordem pendente com este id", "id": payload.get("id")})
+                return
+            self._send_json(200, {"ok": True, "id": ordem.id, "arquivo": str(destino)})
+            return
+
+        if not self._auth_or_401():
+            return
+
+        if path == "/api/chat":
+            ok_body, payload = self._read_json_body()
+            if not ok_body:
+                return
+            if not isinstance(payload, dict):
+                self._send_json(400, {"erro": "Payload JSON inválido."})
+                return
+            code, data = self.service.handle_chat(payload)
+            self._send_json(code, data)
+            return
+
+        if path.startswith("/api/tasks/") and path.endswith("/cancel"):
+            tid = urllib.parse.unquote(path[len("/api/tasks/") : -len("/cancel")]).strip("/")
+            code, data = self.service.cancel_task(tid)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/settings":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            self._send_json(200, self.service.update_settings(payload))
+            return
+
+        if path == "/api/screen-shield/unlock":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            payload = {}
+            if length > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.unlock_screen_shield(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/screen-shield/lock":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            payload = {}
+            if length > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.lock_screen_shield(payload)
+            self._send_json(code, data)
+            return
+
+        self._send_json(404, {"erro": "Rota não encontrada."})
+
+
+class FallbackControlServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def create_fallback_server(
+    config: Config | None = None,
+    *,
+    service: ControlPlaneService | None = None,
+    host: str = "",
+    port: int = -1,
+    ui_dist_dir: Path | None = None,
+) -> tuple[FallbackControlServer, ControlPlaneService]:
+    cfg = config or get_config()
+    svc = service or ControlPlaneService(cfg)
+
+    class _BoundHandler(FallbackControlHandler):
+        pass
+
+    _BoundHandler.service = svc
+    _BoundHandler.ui_dist_dir = ui_dist_dir or CONTROL_UI_DIST
+
+    bind_host = host or cfg.inbox_host
+    bind_port = cfg.inbox_port if port < 0 else port
+    srv = FallbackControlServer((bind_host, bind_port), _BoundHandler)
+    return srv, svc
+
+
+# --------------------------------------------------------------------------- #
+# Entrypoint CLI
+# --------------------------------------------------------------------------- #
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Climo Control Plane Web (API + WebSocket + UI)")
+    parser.add_argument("--host", default="", help="Host de bind (padrão: INBOX_HOST)")
+    parser.add_argument("--port", type=int, default=-1, help="Porta de bind (padrão: INBOX_PORT / 8787)")
+    parser.add_argument("--no-dispatch", action="store_true", help="Apenas enfileirar em QUEUE_DIR sem worker embutido")
+    args = parser.parse_args(argv)
+
+    config = get_config()
+    setup_logging(config.logs_dir)
+
+    if not config.inbox_token:
+        print(
+            "[ERRO] Defina INBOX_TOKEN no .env (string longa e aleatória) antes de iniciar "
+            "o Control Plane.\n"
+            "       Gere uma com: python -c \"import secrets;print(secrets.token_urlsafe(32))\""
+        )
+        return 2
+
+    host = args.host or config.inbox_host
+    port = args.port if args.port >= 0 else config.inbox_port
+    svc = ControlPlaneService(config, auto_dispatch=not args.no_dispatch)
+    if svc.auto_dispatch:
+        svc.start_worker()
+
+    print("=" * 64)
+    print(f" CLIMO CONTROL PLANE v{__version__}")
+    print(f" Central Web: http://{host}:{port}")
+    print(f" Fila local:  {config.queue_dir}")
+    print("=" * 64)
+
+    if FASTAPI_AVAILABLE:
+        try:
+            import uvicorn
+
+            app = create_app(config, service=svc)
+            uvicorn.run(app, host=host, port=port, log_level="info")
+            return 0
+        except ImportError:
+            pass
+
+    srv, _ = create_fallback_server(config, service=svc, host=host, port=port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[control] encerrando...")
+    finally:
+        svc.stop_worker()
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

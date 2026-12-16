@@ -464,8 +464,19 @@ def planejar(ordem, config: Config, llm=None) -> Plano:
         return plano
 
     if tipo == "codigo":
-        plano.zero_token = True
-        plano.motivo = "motor de código externo (dsh) — sem consumo desta API"
+        from .tasks.code import resolver_backend_codigo
+
+        backend = resolver_backend_codigo(
+            getattr(ordem, "backend_codigo", "auto"),
+            plano.modelo,
+            config,
+        )
+        if backend == "dsh":
+            plano.zero_token = True
+            plano.motivo = "motor de código externo (dsh) — sem consumo desta API"
+        elif llm is not None and plano.modelo == "auto":
+            plano.modelo = llm.select_route("coder")
+            plano.motivo = "motor nativo de código Multi-LLM"
         return plano
 
     # desktop_jarvis com apenas ações explícitas: Python puro, sem LLM.

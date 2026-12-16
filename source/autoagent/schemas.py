@@ -55,6 +55,8 @@ ACOES_GUARDIAN: tuple[str, ...] = (
     "travados", "conexoes", "scan", "status_defender", "assinatura", "auditar",
 )
 TIPOS_SCAN: tuple[str, ...] = ("rapida", "completa", "arquivo")
+BACKENDS_CODIGO: tuple[str, ...] = ("auto", "native", "dsh")
+MODOS_GIT: tuple[str, ...] = ("auto", "criar_repo", "commit_e_push", "pr")
 
 MODELOS: tuple[str, ...] = (
     "auto",
@@ -144,6 +146,12 @@ class Order:
     enviar_whatsapp: bool = False
     incluir_winget: bool = False
     silencioso: bool = True
+    modo_bloqueio: str = "windows"
+    backend_codigo: str = "auto"
+    modo_git: str = "auto"
+    branch_pr: str = ""
+    comando_servidor: str = ""
+    porta_servidor: int = 0
 
     _raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -274,6 +282,22 @@ class Order:
         enviar_whatsapp = _as_bool(raw.get("enviar_whatsapp"), False)
         incluir_winget = _as_bool(raw.get("incluir_winget"), False)
         silencioso = _as_bool(raw.get("silencioso"), True)
+        modo_bloqueio = str(raw.get("modo_bloqueio") or "windows").strip().lower()
+        if modo_bloqueio not in {"windows", "logico"}:
+            erros.append(f"Campo 'modo_bloqueio' inválido: {modo_bloqueio!r}. Use 'windows' ou 'logico'.")
+        backend_codigo = str(raw.get("backend_codigo") or "auto").strip().lower()
+        if backend_codigo not in BACKENDS_CODIGO:
+            erros.append(
+                f"Campo 'backend_codigo' inválido: {backend_codigo!r}. Use: {', '.join(BACKENDS_CODIGO)}."
+            )
+        modo_git = str(raw.get("modo_git") or "auto").strip().lower()
+        if modo_git not in MODOS_GIT:
+            erros.append(f"Campo 'modo_git' inválido: {modo_git!r}. Use: {', '.join(MODOS_GIT)}.")
+        branch_pr = str(raw.get("branch_pr") or "").strip()
+        comando_servidor = str(raw.get("comando_servidor") or "").strip()
+        porta_servidor = _as_int(raw.get("porta_servidor"), 0)
+        if porta_servidor < 0 or porta_servidor > 65535:
+            erros.append("Campo 'porta_servidor' deve estar entre 0 e 65535.")
 
         # Alias "tarefa" para desktop_jarvis
         if not instrucao and raw.get("tarefa"):
@@ -432,6 +456,12 @@ class Order:
             enviar_whatsapp=enviar_whatsapp,
             incluir_winget=incluir_winget,
             silencioso=silencioso,
+            modo_bloqueio=modo_bloqueio,
+            backend_codigo=backend_codigo,
+            modo_git=modo_git,
+            branch_pr=branch_pr,
+            comando_servidor=comando_servidor,
+            porta_servidor=porta_servidor,
             _raw=raw,
         )
 

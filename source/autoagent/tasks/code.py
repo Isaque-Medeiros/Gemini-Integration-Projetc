@@ -19,9 +19,9 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from ..config import Config
 from ..logging_setup import get_logger
@@ -58,6 +58,43 @@ def destino_do_projeto(pasta_projeto: str, config: Config) -> Path:
     if candidato.is_absolute() or bruto.startswith("\\\\"):
         return assert_within(candidato, [config.projects_dir])
     return assert_within(config.projects_dir / candidato, [config.projects_dir])
+
+
+def resolver_backend_codigo(
+    backend_codigo: str,
+    modelo: str,
+    config: Config,
+) -> str:
+    """Decide o motor efetivo (``native`` ou ``dsh``).
+
+    - ``"native"``: sempre usa ``native_coder.py``.
+    - ``"dsh"``: exige o binário externo ``dsh``.
+    - ``"auto"``: usa ``dsh`` apenas se explicitamente preferido (``PREFER_DSH=true``)
+      e disponível **e** o modelo escolhido for DeepSeek CLI; caso contrário, usa ``native``.
+    """
+    modo = (backend_codigo or "auto").strip().lower()
+    if modo == "native":
+        return "native"
+    if modo == "dsh":
+        return "dsh"
+
+    mod_norm = (modelo or "").strip().lower()
+    eh_nao_dsh = mod_norm in {
+        "gemini-pro",
+        "gemini-flash",
+        "deepseek-local",
+        "gemma4-local",
+        "vision-local",
+        "vision-cloud",
+    }
+    if eh_nao_dsh:
+        return "native"
+
+    dsh_ok = bool(getattr(config, "dsh_available", False))
+    prefer_dsh = bool(getattr(config, "prefer_dsh", False))
+    if dsh_ok and prefer_dsh:
+        return "dsh"
+    return "native"
 
 
 # --------------------------------------------------------------------------- #
@@ -188,8 +225,9 @@ def _permission_mode_efetivo(config: Config) -> str:
 
 def _executar_dsh(prompt: str, cwd: Path, config: Config, timeout_s: int) -> tuple[int, str, str, bool]:
     """Roda ``dsh headless`` e devolve (exit, stdout, stderr, timeout)."""
-    dsh = Path(config.dsh_cmd)
-    if not dsh.exists():
+    bruto = (config.dsh_cmd or "").strip()
+    dsh = Path(bruto) if bruto else None
+    if dsh is None or not dsh.exists() or not dsh.is_file():
         raise CodeEngineError(
             "DSH_CMD não configurado ou caminho inexistente: "
             f"{config.dsh_cmd or '(vazio)'}.\n"
@@ -323,12 +361,52 @@ _PADROES_SEGREDO = (
 )
 
 
+_GITIGNORE_PYTHON_EXTRAS = [
+    ".pytest_cache/",
+    "*.egg-info/",
+    "build/",
+    "dist/",
+]
+
+_GITIGNORE_NODE_EXTRAS = [
+    ".next/",
+    "coverage/",
+    "*.tsbuildinfo",
+    "dist/",
+]
+
+
+def _detectar_stack_projeto(projeto: Path) -> set[str]:
+    stacks: set[str] = set()
+    if (projeto / "package.json").exists() or any(projeto.glob("*.js")) or any(projeto.glob("*.ts")):
+        stacks.add("node")
+    if (
+        (projeto / "requirements.txt").exists()
+        or (projeto / "pyproject.toml").exists()
+        or any(projeto.glob("*.py"))
+    ):
+        stacks.add("python")
+    return stacks
+
+
 def _garantir_gitignore(projeto: Path) -> None:
-    """Inclui padrões de segredo no .gitignore sem descartar o existente."""
+    """Inclui padrões de segredo e stack (Python/Node) no .gitignore sem duplicar."""
     destino = projeto / ".gitignore"
     existentes = destino.read_text(encoding="utf-8", errors="replace").splitlines() if destino.exists() else []
     normalizados = {linha.strip() for linha in existentes}
-    adicionar = [linha for linha in _GITIGNORE_SEGURO if linha not in normalizados]
+    candidatos = list(_GITIGNORE_SEGURO)
+    stacks = _detectar_stack_projeto(projeto)
+    if "python" in stacks:
+        candidatos.extend(_GITIGNORE_PYTHON_EXTRAS)
+    if "node" in stacks:
+        candidatos.extend(_GITIGNORE_NODE_EXTRAS)
+
+    adicionar: list[str] = []
+    for linha in candidatos:
+        chave = linha.strip()
+        if chave not in normalizados:
+            normalizados.add(chave)
+            adicionar.append(linha)
     if not adicionar:
         return
     conteudo = "\n".join([*existentes, *adicionar]).rstrip() + "\n"
@@ -336,14 +414,21 @@ def _garantir_gitignore(projeto: Path) -> None:
 
 
 def _varrer_segredos_staged(projeto: Path) -> list[str]:
-    """Aborta a publicação se houver nomes ou conteúdo com cara de segredo."""
-    codigo, saida = _run(
-        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"], projeto, timeout=60
-    )
-    if codigo != 0:
-        return []
+    """Aborta a publicação se houver nomes ou conteúdo com cara de segredo em staged/tracked."""
+    arquivos_cand: set[str] = set()
+    for cmd in (
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        ["git", "ls-files"],
+    ):
+        codigo, saida = _run(cmd, projeto, timeout=60)
+        if codigo == 0 and saida:
+            for linha in saida.splitlines():
+                nome = linha.strip()
+                if nome:
+                    arquivos_cand.add(nome)
+
     achados: list[str] = []
-    for nome in [linha.strip() for linha in saida.splitlines() if linha.strip()]:
+    for nome in sorted(arquivos_cand):
         if nome.split("/")[-1].lower() == ".env.example":
             continue
         if _RE_NOME_SECRETO.search(nome):
@@ -363,15 +448,29 @@ def _varrer_segredos_staged(projeto: Path) -> list[str]:
     return achados
 
 
-def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico: bool = False) -> str:
-    """``git init`` + commit + ``gh repo create --push``.
+def publicar_no_github(
+    projeto: Path,
+    nome_repo: str,
+    config: Config,
+    *,
+    publico: bool = False,
+    modo_git: str = "auto",
+    branch_pr: str = "",
+    pr_titulo: str = "",
+    pr_corpo: str = "",
+) -> str:
+    """``git init``/branch + scan de segredos + commit + ``gh`` (repo create / push / PR).
 
+    ``modo_git``: ``"auto"`` | ``"criar_repo"`` | ``"commit_e_push"`` | ``"pr"``.
     Retorna o log das operações; levanta ``CodeEngineError`` no primeiro erro.
-    Antes de commitar, garante um ``.gitignore`` seguro e aborta se detectar
-    arquivos/conteúdo com credenciais nos arquivos preparados.
     """
-    if not config.allow_git_push:
+    if not getattr(config, "allow_git_push", True):
         raise CodeEngineError("Publicação bloqueada: ALLOW_GIT_PUSH=false no .env.")
+
+    modo = (modo_git or "auto").strip().lower()
+    if modo not in {"auto", "criar_repo", "commit_e_push", "pr"}:
+        raise CodeEngineError(f"modo_git inválido: {modo!r}.")
+
     if shutil.which("git") is None:
         raise CodeEngineError(
             "Git não encontrado no PATH. Instale antes de publicar:\n"
@@ -379,7 +478,7 @@ def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico
             "Depois feche e abra o terminal/serviço para atualizar o PATH."
         )
 
-    log.info("Git: publicando %s como %s", projeto, nome_repo)
+    log.info("Git (%s): publicando %s como %s", modo, projeto, nome_repo)
     operacoes: list[str] = []
 
     def passo(cmd: list[str], descricao: str) -> str:
@@ -392,6 +491,15 @@ def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico
     _garantir_gitignore(projeto)
     if not (projeto / ".git").exists():
         passo(["git", "init", "-b", "main"], "git init")
+
+    passo(["git", "status", "--short"], "git status")
+
+    branch_alvo = ""
+    if modo == "pr":
+        bruto_branch = (branch_pr or f"climo/{re.sub(r'[^A-Za-z0-9._-]+', '-', nome_repo or projeto.name).strip('-') or 'entrega'}").strip()
+        branch_alvo = re.sub(r"[^A-Za-z0-9._/-]+", "-", bruto_branch).strip("-/") or "climo/entrega"
+        passo(["git", "checkout", "-B", branch_alvo], "git checkout branch PR")
+
     passo(["git", "add", "-A"], "git add")
     segredos = _varrer_segredos_staged(projeto)
     if segredos:
@@ -407,7 +515,7 @@ def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico
     else:
         passo(["git", "commit", "-m", "feat: entrega inicial gerada pelo Climo"], "git commit")
 
-    # gh instalado?
+    # gh instalado e autenticado?
     codigo, saida = _run(["gh", "--version"], projeto, timeout=30)
     if codigo != 0:
         raise CodeEngineError(
@@ -425,9 +533,9 @@ def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico
         )
 
     visibilidade = "--public" if publico else "--private"
-    # Se o remoto já existe, valida que é o repositório esperado antes de empurrar.
     codigo, remoto = _run(["git", "remote", "get-url", "origin"], projeto, timeout=30)
-    if codigo == 0:
+    remoto_existe = codigo == 0
+    if remoto_existe:
         remoto = remoto.strip()
         if "github.com" not in remoto.lower():
             raise CodeEngineError(
@@ -440,6 +548,22 @@ def publicar_no_github(projeto: Path, nome_repo: str, config: Config, *, publico
                 f"O remoto 'origin' aponta para '{nome_remoto}', diferente de "
                 f"nome_repo='{nome_repo}'. Ajuste o remoto ou o nome do repositório."
             )
+
+    if modo == "commit_e_push":
+        if not remoto_existe:
+            raise CodeEngineError("modo_git='commit_e_push' exige um remoto 'origin' já configurado.")
+        passo(["git", "push", "-u", "origin", "HEAD"], "git push")
+    elif modo == "pr":
+        if not remoto_existe:
+            raise CodeEngineError("modo_git='pr' exige um remoto 'origin' já configurado para abrir Pull Request.")
+        passo(["git", "push", "-u", "origin", branch_alvo], "git push branch")
+        titulo_pr = pr_titulo or f"feat: {nome_repo or projeto.name} (Climo)"
+        corpo_pr = pr_corpo or "Alterações implementadas e verificadas automaticamente pelo Climo."
+        passo(
+            ["gh", "pr", "create", "--head", branch_alvo, "--title", titulo_pr, "--body", corpo_pr],
+            "gh pr create",
+        )
+    elif remoto_existe:
         passo(["git", "push", "-u", "origin", "HEAD"], "git push")
     else:
         passo(
@@ -465,59 +589,101 @@ def rodar_harness_desenvolvimento(
     nome_repo: str = "",
     timeout_s: int | None = None,
     dry_run: bool = False,
+    llm: Any = None,
+    backend_codigo: str = "auto",
+    modo_git: str = "auto",
+    branch_pr: str = "",
+    max_code_steps: int = 0,
+    publico: bool = False,
+    deadline: float | None = None,
 ) -> str:
-    """Executa uma tarefa de desenvolvimento na pasta do projeto."""
+    """Executa uma tarefa de desenvolvimento via Motor Nativo Multi-LLM ou ``dsh``."""
     destino = destino_do_projeto(pasta_projeto, config)
+    backend_efetivo = resolver_backend_codigo(backend_codigo, modelo, config)
 
     if dry_run:
         return (
             "[DRY-RUN] Tarefa de código não executada.\n"
             f"Projeto: {destino}\n"
+            f"Backend: {backend_efetivo} (solicitado={backend_codigo})\n"
             f"Modelo: {modelo}\n"
             f"Usar REA: {usar_rea}\n"
-            f"Publicar no GitHub: {publicar_git} ({nome_repo or pasta_projeto})\n"
+            f"Publicar no GitHub: {publicar_git} ({nome_repo or pasta_projeto}, modo_git={modo_git})\n"
             f"DSH: {config.dsh_cmd or '(não configurado)'}\n"
             f"Permissão: {_permission_mode_efetivo(config)}\n\n"
             f"Prompt que seria enviado:\n{instrucao[:2000]}"
         )
 
     destino.mkdir(parents=True, exist_ok=True)
-
     prompt = _montar_prompt(
         instrucao, config, usar_rea=usar_rea, publicar_git=publicar_git, nome_repo=nome_repo
     )
-
     timeout = timeout_s or config.dsh_timeout_s
-    codigo, stdout, stderr, estourou = _executar_dsh(prompt, destino, config, timeout)
+    prazo = deadline if deadline is not None else (time.monotonic() + timeout if timeout else None)
 
-    partes = [
-        f"PROJETO: {destino}",
-        f"DSH EXIT CODE: {codigo}" + (" (TIMEOUT)" if estourou else ""),
-    ]
-    if stdout.strip():
-        partes.append("RESPOSTA DO AGENTE:\n" + stdout.strip())
-    if stderr.strip():
-        partes.append("DIAGNÓSTICO (stderr):\n" + stderr.strip()[-4000:])
-
-    arquivos = sorted(
-        str(p.relative_to(destino)) for p in destino.rglob("*") if p.is_file() and ".git" not in p.parts
-    )
-    partes.append(f"ARQUIVOS NO PROJETO ({len(arquivos)}):\n" + "\n".join(arquivos[:80]))
-
-    if estourou:
-        raise CodeEngineTimeout(
-            f"O motor de código excedeu o prazo de {timeout}s.",
-            saida="\n\n".join(partes),
+    if backend_efetivo == "native":
+        from .native_coder import (
+            NativeCoderError,
+            NativeCoderTimeout,
+            formatar_relatorio_nativo,
+            rodar_codigo_nativo,
         )
 
-    if codigo != 0 and not arquivos:
-        raise CodeEngineError(
-            "O agente de código falhou sem produzir arquivos.\n\n" + "\n\n".join(partes)
+        steps = max_code_steps or getattr(config, "max_code_steps", 20) or 20
+        try:
+            res_nativo = rodar_codigo_nativo(
+                prompt,
+                destino,
+                config,
+                llm=llm,
+                modelo=modelo,
+                max_code_steps=steps,
+                deadline=prazo,
+            )
+        except NativeCoderTimeout as exc:
+            raise CodeEngineTimeout(str(exc), saida=exc.saida) from exc
+        except NativeCoderError as exc:
+            raise CodeEngineError(str(exc)) from exc
+
+        partes = [formatar_relatorio_nativo(res_nativo, destino)]
+    else:
+        codigo, stdout, stderr, estourou = _executar_dsh(prompt, destino, config, timeout)
+
+        partes = [
+            f"PROJETO: {destino}",
+            f"MOTOR: dsh | DSH EXIT CODE: {codigo}" + (" (TIMEOUT)" if estourou else ""),
+        ]
+        if stdout.strip():
+            partes.append("RESPOSTA DO AGENTE:\n" + stdout.strip())
+        if stderr.strip():
+            partes.append("DIAGNÓSTICO (stderr):\n" + stderr.strip()[-4000:])
+
+        arquivos = sorted(
+            str(p.relative_to(destino)) for p in destino.rglob("*") if p.is_file() and ".git" not in p.parts
         )
+        partes.append(f"ARQUIVOS NO PROJETO ({len(arquivos)}):\n" + "\n".join(arquivos[:80]))
+
+        if estourou:
+            raise CodeEngineTimeout(
+                f"O motor de código excedeu o prazo de {timeout}s.",
+                saida="\n\n".join(partes),
+            )
+
+        if codigo != 0 and not arquivos:
+            raise CodeEngineError(
+                "O agente de código falhou sem produzir arquivos.\n\n" + "\n\n".join(partes)
+            )
 
     if publicar_git:
         try:
-            log_git = publicar_no_github(destino, nome_repo or pasta_projeto, config)
+            log_git = publicar_no_github(
+                destino,
+                nome_repo or pasta_projeto,
+                config,
+                publico=publico,
+                modo_git=modo_git,
+                branch_pr=branch_pr,
+            )
             partes.append("PUBLICAÇÃO GITHUB:\n" + log_git)
         except CodeEngineError as exc:
             partes.append("PUBLICAÇÃO GITHUB FALHOU:\n" + str(exc))

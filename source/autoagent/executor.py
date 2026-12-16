@@ -7,13 +7,29 @@ relatório — o watcher nunca morre por causa de uma ordem ruim.
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
 import time
 import traceback
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Iterator
+from urllib.parse import urlparse
 
 from .config import Config
+from .events import (
+    CancelledTaskError,
+    check_cancelled,
+    clear_cancel,
+    engine_label_for_tipo,
+    get_event_bus,
+)
 from .llm import LLMClient
 from .logging_setup import get_logger
 from .reporter import Reporter, TaskReport
@@ -41,6 +57,158 @@ from .token_optimizer import (
 )
 
 log = get_logger("executor")
+
+_RE_LOCALHOST_URL = re.compile(
+    r"https?://(?:localhost|127\.0\.0\.1|\[::1\]):(\d{2,5})",
+    re.IGNORECASE,
+)
+
+
+def _porta_aberta(host: str, porta: int) -> bool:
+    try:
+        with socket.create_connection((host, porta), timeout=0.35):
+            return True
+    except OSError:
+        return False
+
+
+def _encerrar_arvore_processo(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+    else:  # pragma: no cover
+        import signal
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except OSError:
+            pass
+    for fluxo in (proc.stdout, proc.stderr):
+        if fluxo is not None:
+            try:
+                fluxo.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _detectar_servidor_hibrido(
+    projeto: Path,
+    ordem: Order,
+) -> tuple[list[str], str, int] | None:
+    """Resolve comando/host/porta de dev server temporário para ordens ``hibrido``."""
+    porta = int(getattr(ordem, "porta_servidor", 0) or 0)
+    host = "127.0.0.1"
+    m = _RE_LOCALHOST_URL.search(ordem.instrucao_browser or "")
+    if m:
+        parsed = urlparse(m.group(0))
+        host = parsed.hostname or "127.0.0.1"
+        if not porta and parsed.port:
+            porta = int(parsed.port)
+
+    cmd_raw = (getattr(ordem, "comando_servidor", "") or "").strip()
+    if cmd_raw:
+        args = shlex.split(cmd_raw, posix=(os.name != "nt"))
+        if args and args[0].lower() in {"python", "python3", "py"}:
+            args[0] = sys.executable
+        return args, host, (porta or 8000)
+
+    if not porta or not projeto.exists() or _porta_aberta(host, porta):
+        return None
+
+    pkg = projeto / "package.json"
+    if pkg.exists():
+        try:
+            scripts = (json.loads(pkg.read_text(encoding="utf-8")) or {}).get("scripts") or {}
+            if "dev" in scripts:
+                return ["npm", "run", "dev"], host, porta
+            if "start" in scripts:
+                return ["npm", "start"], host, porta
+        except Exception:  # noqa: BLE001
+            pass
+
+    for nome_py in ("server.py", "servidor.py", "app.py", "main.py"):
+        if (projeto / nome_py).is_file():
+            return [sys.executable, str(projeto / nome_py)], host, porta
+
+    if (projeto / "index.html").is_file():
+        return [sys.executable, "-m", "http.server", str(porta)], host, porta
+
+    return None
+
+
+@contextmanager
+def _servidor_temporario_hibrido(
+    projeto: Path,
+    ordem: Order,
+    *,
+    timeout_boot_s: float = 15.0,
+) -> Iterator[int | None]:
+    """Inicia servidor temporário se aplicável, aguarda porta e encerra no ``finally``."""
+    spec = _detectar_servidor_hibrido(projeto, ordem)
+    if spec is None:
+        yield None
+        return
+
+    cmd, host, porta = spec
+    env = dict(os.environ)
+    env["PORT"] = str(porta)
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    kwargs: dict[str, object] = {
+        "cwd": str(projeto),
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    log.info("Híbrido: iniciando servidor temporário %s em %s:%d", cmd, host, porta)
+    proc = subprocess.Popen(cmd, **kwargs)  # type: ignore[arg-type]  # noqa: S603
+    try:
+        limite = time.monotonic() + max(2.0, float(timeout_boot_s))
+        while time.monotonic() < limite:
+            if proc.poll() is not None:
+                _, stderr = proc.communicate(timeout=2)
+                raise RuntimeError(
+                    f"Servidor temporário ({' '.join(cmd)}) encerrou antes de responder na porta {porta}: "
+                    f"{(stderr or '')[:800]}"
+                )
+            if _porta_aberta(host, porta):
+                break
+            time.sleep(0.15)
+        else:
+            raise TimeoutError(
+                f"Servidor temporário não respondeu em {host}:{porta} após {timeout_boot_s:.0f}s."
+            )
+        yield proc.pid
+    finally:
+        _encerrar_arvore_processo(proc)
+        log.info("Híbrido: servidor temporário (pid=%s) encerrado.", proc.pid)
 
 
 class Executor:
@@ -72,13 +240,30 @@ class Executor:
         plano: Plano | None = None
         gravador = None
         artefatos: list[str] = []
+        bus = get_event_bus()
+        engine_label = engine_label_for_tipo(ordem.tipo)
 
         try:
             # 1) Planejamento de economia (antes de qualquer chamada de LLM)
             plano = planejar(ordem, self.config, self.llm)
+            if plano.zero_token:
+                engine_label = "Fast-Path"
             if plano.zero_token or plano.forcou_local:
                 log.info("Economia de tokens: %s", plano.descrever())
                 relatorio.meta["economia"] = plano.descrever()
+
+            modelo_efetivo = self._modelo_efetivo(ordem, plano)
+            relatorio.modelo = modelo_efetivo
+            relatorio.meta["engine"] = engine_label
+            bus.emit_started(
+                ordem.id,
+                tipo=ordem.tipo,
+                modelo=modelo_efetivo,
+                engine=engine_label,
+                tentativa=tentativa,
+            )
+
+            check_cancelled(ordem.id)
 
             # 2) Gravação de vídeo como sub-etapa (se pedida)
             if ordem.gravar_video and not ordem.dry_run:
@@ -110,6 +295,8 @@ class Executor:
             relatorio.artefatos = artefatos
             relatorio.sumario = self._sumarizar(ordem, saida)
         except Exception as exc:  # noqa: BLE001 - qualquer falha vira relatório
+            if isinstance(exc, CancelledTaskError):
+                relatorio.meta["cancelled"] = True
             status_exc = getattr(exc, "status", None)
             if status_exc not in {"ERRO", "PARCIAL", "TIMEOUT"}:
                 status_exc = "TIMEOUT" if "timeout" in type(exc).__name__.lower() else "ERRO"
@@ -147,6 +334,24 @@ class Executor:
                 self.reporter.save(relatorio)
             except Exception:  # noqa: BLE001
                 log.exception("Não foi possível salvar o relatório de %s", ordem.id)
+
+            try:
+                bus.emit_finished(
+                    ordem.id,
+                    tipo=ordem.tipo,
+                    status=relatorio.status,
+                    modelo=relatorio.modelo,
+                    duracao_s=relatorio.duracao_s,
+                    sumario=relatorio.sumario,
+                    erro=relatorio.erro,
+                    detalhes=relatorio.detalhes,
+                    artefatos=relatorio.artefatos,
+                    tokens=relatorio.tokens,
+                    engine=str(relatorio.meta.get("engine") or engine_label),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            clear_cancel(ordem.id)
 
         log.info(
             "Ordem %s finalizada: %s em %.1fs (%d tokens, %d economizados)",
@@ -211,6 +416,12 @@ class Executor:
                 nome_repo=ordem.nome_repo,
                 timeout_s=restante,
                 dry_run=ordem.dry_run,
+                llm=self.llm,
+                backend_codigo=getattr(ordem, "backend_codigo", "auto"),
+                modo_git=getattr(ordem, "modo_git", "auto"),
+                branch_pr=getattr(ordem, "branch_pr", ""),
+                max_code_steps=getattr(ordem, "max_steps", 0) or cfg.max_code_steps,
+                deadline=prazo,
             )
             projeto = destino_do_projeto(ordem.pasta_projeto, cfg)
             return saida, artefatos + ([str(projeto)] if projeto.exists() else [])
@@ -309,6 +520,12 @@ class Executor:
                 nome_repo=ordem.nome_repo,
                 timeout_s=ordem.timeout_s,
                 dry_run=ordem.dry_run,
+                llm=self.llm,
+                backend_codigo=getattr(ordem, "backend_codigo", "auto"),
+                modo_git=getattr(ordem, "modo_git", "auto"),
+                branch_pr=getattr(ordem, "branch_pr", ""),
+                max_code_steps=getattr(ordem, "max_steps", 0) or cfg.max_code_steps,
+                deadline=prazo,
             )
             projeto = destino_do_projeto(ordem.pasta_projeto, cfg)
             if projeto.exists():
@@ -320,18 +537,19 @@ class Executor:
                     artefatos,
                 )
 
-            resultado_browser = rodar_browser_autonomo(
-                ordem.instrucao_browser,
-                cfg,
-                self.llm,
-                modelo=modelo,
-                max_steps=cfg.max_browser_steps,
-                ordem_id=ordem.id,
-                usar_perfil_principal=ordem.usar_perfil_principal,
-                modo_economia=economia,
-                prazo=prazo,
-                allowed_domains=ordem.allowed_domains,
-            )
+            with _servidor_temporario_hibrido(projeto, ordem):
+                resultado_browser = rodar_browser_autonomo(
+                    ordem.instrucao_browser,
+                    cfg,
+                    self.llm,
+                    modelo=modelo,
+                    max_steps=cfg.max_browser_steps,
+                    ordem_id=ordem.id,
+                    usar_perfil_principal=ordem.usar_perfil_principal,
+                    modo_economia=economia,
+                    prazo=prazo,
+                    allowed_domains=ordem.allowed_domains,
+                )
             artefatos += resultado_browser.screenshots
             if not resultado_browser.sucesso:
                 from .tasks.browser import BrowserError

@@ -220,6 +220,9 @@ def rodar_comando(
 
 def _pyautogui(config: Config):
     """Importa e configura o pyautogui (import tardio: o sistema roda sem ele)."""
+    from ..coordinates import ensure_dpi_awareness
+
+    ensure_dpi_awareness()
     try:
         import pyautogui
     except ImportError as exc:  # pragma: no cover
@@ -237,6 +240,25 @@ def _pyautogui(config: Config):
     pyautogui.FAILSAFE = bool(config.gui_failsafe)
     pyautogui.PAUSE = 0.05
     return pyautogui
+
+
+def _ajustar_xy_tela(x: int | float, y: int | float, acao: dict[str, Any] | None = None) -> tuple[int, int]:
+    """Converte região relativa (se informada) e limita às bordas virtuais."""
+    try:
+        from ..coordinates import get_screen_geometry
+
+        geom = get_screen_geometry()
+        regiao = (acao or {}).get("regiao")
+        if regiao is not None:
+            return geom.to_screen_xy(
+                x,
+                y,
+                region=regiao,
+                scale_from_image=float((acao or {}).get("escala_imagem") or 1.0),
+            )
+        return geom.clamp_to_screen(x, y)
+    except Exception:  # noqa: BLE001 - fallback seguro em testes/headless
+        return int(round(float(x))), int(round(float(y)))
 
 
 def _pyperclip():
@@ -397,21 +419,22 @@ def _executar_uma(
     if nome in {"click", "clicar", "double_click", "duplo_clique", "right_click"}:
         if "x" not in acao or "y" not in acao:
             raise SystemShellError("'x' e 'y' são obrigatórios para clicar por coordenada.")
-        x, y = int(acao["x"]), int(acao["y"])
+        x, y = _ajustar_xy_tela(acao["x"], acao["y"], acao)
         botao = str(acao.get("botao") or ("right" if nome == "right_click" else "left"))
         cliques = 2 if nome in {"double_click", "duplo_clique"} else int(acao.get("cliques") or 1)
         intervalo = float(acao.get("intervalo") or 0.1)
         pyautogui.click(x=x, y=y, clicks=cliques, interval=intervalo, button=botao)
         return f"clicou ({x},{y}) botão={botao} cliques={cliques}", ""
 
-    if nome == "mover":
-        x, y = int(acao["x"]), int(acao["y"])
+    if nome in {"mover", "hover", "hover_xy"}:
+        x, y = _ajustar_xy_tela(acao["x"], acao["y"], acao)
         duracao = float(acao.get("duracao") or 0.2)
         pyautogui.moveTo(x, y, duration=duracao)
         return f"moveu para ({x},{y})", ""
 
     if nome == "arrastar":
-        x1, y1, x2, y2 = (int(acao[k]) for k in ("x1", "y1", "x2", "y2"))
+        x1, y1 = _ajustar_xy_tela(acao["x1"], acao["y1"], acao)
+        x2, y2 = _ajustar_xy_tela(acao["x2"], acao["y2"], acao)
         duracao = float(acao.get("duracao") or 0.4)
         pyautogui.moveTo(x1, y1)
         pyautogui.dragTo(x2, y2, duration=duracao, button=str(acao.get("botao") or "left"))
@@ -420,7 +443,8 @@ def _executar_uma(
     if nome == "rolar":
         quantidade = int(acao.get("quantidade") or acao.get("cliques") or -500)
         if "x" in acao and "y" in acao:
-            pyautogui.moveTo(int(acao["x"]), int(acao["y"]))
+            rx, ry = _ajustar_xy_tela(acao["x"], acao["y"], acao)
+            pyautogui.moveTo(rx, ry)
         pyautogui.scroll(quantidade)
         return f"rolou {quantidade}", ""
 
