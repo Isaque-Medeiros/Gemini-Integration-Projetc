@@ -1,7 +1,25 @@
-/* Custom redirect for GitHub Pages to ensure /mobile/ subfolder resolves correctly */
-(function() {
-  var path = window.location.pathname;
-  if (path.endsWith('/mobile') || path.endsWith('/mobile/')) {
-    // handled by subfolder
-  }
-})();
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0A5CFF" />
+    <meta
+      name="description"
+      content="Climo Mobile e Central Web: converse por texto ou voz, veja a tela ao vivo, prints e vídeos do seu PC Windows."
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Climo" />
+    <title>Climo — Agente Mobile &amp; Central Web</title>
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png" />
+    <link rel="icon" type="image/svg+xml" href="./logo-mark.svg" />
+    <script type="module" crossorigin src="./assets/index-DFWMlAOO.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C3cdkPyT.css">
+  <link rel="manifest" href="./manifest.webmanifest"></head>
+  <body class="bg-[#F4F7FC] text-[#0B1B33] antialiased">
+    <div id="root"></div>
+  </body>
+</html>

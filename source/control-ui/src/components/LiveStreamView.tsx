@@ -22,6 +22,7 @@ interface LiveStreamViewProps {
   token: string
   shield: ShieldState | null
   segurancaRestrita?: boolean
+  demoMode?: boolean
   onMediaCreated: (item: MediaArtifact) => void
   onOpenMedia: (item: MediaArtifact) => void
 }
@@ -30,6 +31,7 @@ export function LiveStreamView({
   token,
   shield,
   segurancaRestrita = false,
+  demoMode = false,
   onMediaCreated,
   onOpenMedia,
 }: LiveStreamViewProps) {
@@ -56,6 +58,48 @@ export function LiveStreamView({
   const lastMoveSentRef = useRef<number>(0)
 
   const refreshStatus = useCallback(async () => {
+    if (demoMode) {
+      const demoStatus: StreamStatus = {
+        backend: 'Preview Simulado',
+        dxcam_available: true,
+        webrtc_available: false,
+        monitor_index: 1,
+        monitors: [
+          {
+            index: 1,
+            label: 'Monitor 1 (1920x1080)',
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1,
+            is_primary: true,
+          },
+        ],
+        fps: 12,
+        scale: 0.75,
+        quality: 72,
+        image_format: 'webp',
+        remote_control_enabled: false,
+        last_capture_ms: 8.4,
+        last_dimensions: { width: 1440, height: 810 },
+        frames_captured: 120,
+        frames_sent: 120,
+        frames_skipped: 14,
+        telemetry: {
+          cursor_x: 920,
+          cursor_y: 480,
+          active_task_id: '',
+          active_step: '',
+          active_action: '',
+          som_boxes: [],
+          updated_at: Date.now(),
+        },
+      }
+      setStatus(demoStatus)
+      setTelemetry(demoStatus.telemetry)
+      return
+    }
     try {
       const s = await controlApi.getStreamStatus(token)
       setStatus(s)
@@ -63,7 +107,7 @@ export function LiveStreamView({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Falha ao consultar status do stream.')
     }
-  }, [token])
+  }, [token, demoMode])
 
   useEffect(() => {
     void refreshStatus()
@@ -79,6 +123,12 @@ export function LiveStreamView({
   }, [])
 
   useEffect(() => {
+    if (demoMode) {
+      setWsState(paused ? 'paused' : 'live')
+      setFrameUrl(paused ? '' : '../assets/showcase-workspace.jpg')
+      setActualFps(paused ? 0 : 12)
+      return
+    }
     if (!token || paused) {
       setWsState('paused')
       wsRef.current?.close()
@@ -172,7 +222,7 @@ export function LiveStreamView({
       wsRef.current?.close()
       wsRef.current = null
     }
-  }, [token, paused])
+  }, [token, paused, demoMode])
 
   const updateStreamConfig = async (
     patch: Partial<{
@@ -184,6 +234,10 @@ export function LiveStreamView({
       remote_control_enabled: boolean
     }>,
   ) => {
+    if (demoMode) {
+      setStatus((prev) => (prev ? { ...prev, ...patch } : prev))
+      return
+    }
     setErrorMsg('')
     try {
       const updated = await controlApi.configureStream(token, patch)
@@ -278,6 +332,10 @@ export function LiveStreamView({
   }
 
   const handleSnapshot = async () => {
+    if (demoMode) {
+      setNotice('Simulação (Preview): no Windows real, o print é salvo e aparece imediatamente na Galeria.')
+      return
+    }
     setCapturingPrint(true)
     setErrorMsg('')
     setNotice('')
@@ -296,6 +354,10 @@ export function LiveStreamView({
   }
 
   const handleClip = async () => {
+    if (demoMode) {
+      setNotice('Simulação (Preview): no Windows real, um clipe MP4 de 5s é gravado e disponibilizado para assistir.')
+      return
+    }
     setRecordingClip(true)
     setErrorMsg('')
     setNotice('')

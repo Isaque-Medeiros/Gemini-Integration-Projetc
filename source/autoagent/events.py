@@ -56,6 +56,8 @@ def engine_label_for_tipo(tipo: str, extra: str = "") -> str:
         "captura_midia": "Media Capture",
         "system_guardian": "System Guardian",
         "gerenciar_contas_google": "Google Accounts",
+        "pc_assistant": "PC Assistant",
+        "agendamento": "Scheduler",
         "script_local": "Fast-Path",
         "whatsapp_direto": "Fast-Path",
         "docx_e_whatsapp": "Fast-Path",

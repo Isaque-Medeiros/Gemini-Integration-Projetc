@@ -130,6 +130,7 @@
         <a href="#comparativo">Comparativo</a>
         <a href="#seguranca">Segurança</a>
         <a href="#download">Download</a>
+        <a href="./preview/">Preview</a>
         <a href="#faq">FAQ</a>
       </nav>
 
@@ -159,6 +160,10 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-windows"/></svg>
                 Baixar Instalador 3.3.0
               </a>
+              <a class="btn btn-secondary btn-lg" href="./preview/">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                Preview Interativo
+              </a>
               <a class="btn btn-secondary btn-lg" href="./mobile/">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-phone"/></svg>
                 App no Celular
@@ -169,7 +174,7 @@
               </a>
             </div>
             <p class="hero-note">
-              Instalação no Windows em <code>%LOCALAPPDATA%\Climo</code> · App instalável no Android e iOS em <a class="text-link" href="./mobile/">./mobile/</a>.
+              Instalação no Windows em <code>%LOCALAPPDATA%\Climo</code> · Teste agora sem instalar em <a class="text-link" href="./preview/">./preview/</a> ou abra no celular em <a class="text-link" href="./mobile/">./mobile/</a>.
             </p>
           </div>
 
@@ -337,15 +342,18 @@
               </div>
 
               <div class="showcase-copy" data-panel="installer" hidden>
-                <h3>Instalação limpa em tela única ou pacote MSIX</h3>
+                <h3>Instalador WPF moderno em 3 etapas com tela de links</h3>
                 <p>
-                  Instala no espaço do usuário sem elevar privilégios de administrador, preserva configurações entre versões e empacota a interface WebView2 com bandeja do sistema.
+                  Instala no espaço do usuário sem elevar privilégios de administrador, prepara Python e a Central Web antes de abrir e exibe os links prontos para PC e Celular ao finalizar.
                 </p>
                 <ul class="check-list">
-                  <li>Escolha provedor (DeepSeek, Gemini ou Ollama) e token da Central direto no setup</li>
-                  <li>Bandeja do Windows com pausar/retomar e atalho global de emergência</li>
+                  <li>Escolha provedor (Gemini com visão, DeepSeek ou Ollama) e token da Central direto no setup</li>
+                  <li>Bandeja do Windows com pausar/retomar, link do celular e atalho global de emergência</li>
                   <li>Desinstalador preserva seus dados, projetos e fila por padrão</li>
                 </ul>
+                <p style="margin-top:0.85rem;">
+                  <a class="text-link" href="./preview/">Testar Preview Interativo do Instalador WPF e Painel →</a>
+                </p>
               </div>
             </div>
           </div>
@@ -516,6 +524,9 @@
               <span><strong>Arquivo:</strong> Climo-Setup-3.3.0.exe</span>
               <span><strong>Privilégios:</strong> Sem administrador</span>
             </div>
+            <p style="font-size:0.8rem;color:var(--muted);margin-bottom:0.85rem;">
+              Atualizado automaticamente pelo pipeline oficial no Windows com o instalador WPF moderno, painel web, mascote e OCR offline inclusos.
+            </p>
             <a class="btn btn-primary btn-lg" href="downloads/Climo-Setup-3.3.0.exe" download>
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"/></svg>
               Baixar Climo-Setup-3.3.0.exe
@@ -607,7 +618,7 @@
             </div>
             <div class="hash-row">
               <span class="hash-name">Climo-3.3.0.zip</span>
-              <code id="hash-zip">696e4582536a135961d2dca896fa5d2386d504759512bf6f0fdb4e5f54bdd34f</code>
+              <code id="hash-zip">bb8ee1141c19876316649deb53616d16b3a03bf0e805217d4719345fc753950e</code>
               <button class="copy-btn copy-inline" type="button" data-copy-target="hash-zip" aria-label="Copiar SHA-256 do pacote ZIP">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg>
                 <span class="copy-label">Copiar</span>

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -25,7 +26,20 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
 DIST = RAIZ / "dist"
-CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+
+
+def _encontrar_csc() -> Path | None:
+    candidatos = [
+        Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
+    ]
+    no_path = shutil.which("csc.exe") or shutil.which("csc")
+    if no_path:
+        candidatos.append(Path(no_path))
+    for cand in candidatos:
+        if cand.is_file():
+            return cand
+    return None
 
 FORNECEDOR = "Isaque de Medeiros Pinto"
 CNPJ = "69.410.752/0001-27"
@@ -90,8 +104,9 @@ internal static class Program
             string extra = args.Length > 0 ? " " + string.Join(" ", args) : "";
             var info = new ProcessStartInfo(
                 "powershell.exe",
-                "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"" + extra);
+                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"" + extra);
             info.UseShellExecute = false;
+            info.CreateNoWindow = true;
             info.WorkingDirectory = destino;
 
             using (Process processo = Process.Start(info))
@@ -184,8 +199,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sem-build", action="store_true", help="reaproveita dist existente")
     args = parser.parse_args(argv)
 
-    if not CSC.exists():
-        raise SystemExit(f"ERRO: csc.exe não encontrado em {CSC}")
+    csc_path = _encontrar_csc()
+    if csc_path is None:
+        raise SystemExit("ERRO: csc.exe (.NET Framework 4) não encontrado.")
 
     ver = versao()
     pacote = DIST / f"Climo-{ver}"
@@ -221,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         destino.unlink()
 
     comando = [
-        str(CSC),
+        str(csc_path),
         "/nologo",
         "/target:winexe",
         "/optimize+",

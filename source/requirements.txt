@@ -64,7 +64,7 @@ pywinauto>=0.6.9
 # edge-tts>=6.1.0      # TTS neural opcional (fallback: Web Speech Synthesis)
 
 # --- Casca Desktop Nativa & Empacotamento (Fase 7) ---
-# pystray>=0.19.5      # ícone na Bandeja do Sistema (System Tray)
-# pywebview>=5.0.0     # janela desktop nativa WebView2
-# pyinstaller>=6.0.0   # freeze autocontido (climo-engine.exe)
+pystray>=0.19.5         # ícone na Bandeja do Sistema (System Tray)
+# pywebview>=5.0.0      # janela desktop nativa WebView2 (fallback: navegador + painel)
+# pyinstaller>=6.0.0    # freeze autocontido (climo-engine.exe)
 

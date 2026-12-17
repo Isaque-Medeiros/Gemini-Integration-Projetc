@@ -55,6 +55,22 @@ if (-not (Test-Path (Join-Path $Origem "autoagent\config.py"))) {
     Falhar "pacote incompleto: nao encontrei autoagent\config.py em $Origem"
 }
 
+# Encerra instancias anteriores em execucao dentro de $Destino antes de atualizar arquivos
+if (Test-Path $Destino) {
+    try {
+        $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($Destino, [System.StringComparison]::OrdinalIgnoreCase)) -or
+            ($_.CommandLine -and $_.CommandLine.IndexOf($Destino, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.Name -match "^(python|pythonw|climo-engine)")
+        }
+        foreach ($pr in $procs) {
+            if ($pr.ProcessId -and $pr.ProcessId -ne $PID) {
+                Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Start-Sleep -Milliseconds 350
+    } catch { }
+}
+
 # --- copia da aplicacao -----------------------------------------------------
 $arquivos = @(
     "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",

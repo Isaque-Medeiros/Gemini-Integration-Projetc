@@ -342,6 +342,8 @@ TIPOS_ZERO_TOKEN = {
     "captura_midia",
     "gerenciar_contas_google",
     "system_guardian",
+    "pc_assistant",
+    "agendamento",
 }
 
 # Tipos que chamam LLM e, portanto, podem ser otimizados.

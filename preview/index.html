@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Climo 3.3.0 — Preview Interativo (Instalador WPF, Central Web e Celular)</title>
+  <meta name="description" content="Teste interativamente o novo Instalador WPF do Climo 3.3.0, o Painel Web no computador e o App Mobile sem precisar instalar agora.">
+  <meta name="theme-color" content="#0a5cff">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <style>
+    .preview-page {
+      padding: clamp(1.5rem, 3vw, 2.5rem) 0 clamp(3rem, 5vw, 4.5rem);
+      background: linear-gradient(180deg, #f4f7fc 0%, #ffffff 42%);
+      min-height: calc(100vh - 70px);
+    }
+
+    .preview-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .preview-head h1 {
+      font-size: clamp(1.65rem, 3vw, 2.35rem);
+      font-weight: 800;
+      line-height: 1.12;
+      color: var(--ink);
+    }
+
+    .preview-head p {
+      color: var(--muted);
+      font-size: 0.96rem;
+      max-width: 62ch;
+      margin-top: 0.45rem;
+    }
+
+    .preview-switcher {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      padding: 0.35rem;
+      border-radius: 14px;
+      border: 1px solid var(--line-strong);
+      background: #ffffff;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .switch-tab {
+      min-height: 42px;
+      padding: 0.55rem 1rem;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      font-family: var(--font-display);
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--muted);
+      white-space: nowrap;
+      transition: background-color 0.16s ease, color 0.16s ease;
+    }
+
+    .switch-tab:hover {
+      color: var(--ink);
+      background: var(--surface-tint);
+    }
+
+    .switch-tab.is-active {
+      background: var(--brand-500);
+      color: #ffffff;
+    }
+
+    .preview-stage {
+      border-radius: 22px;
+      border: 1px solid var(--line-strong);
+      background: #eef4ff;
+      padding: clamp(1rem, 2.5vw, 2rem);
+    }
+
+    .preview-pane[hidden] {
+      display: none !important;
+    }
+
+    /* Simulador fiel da janela WPF (780x640) ------------------------------ */
+
+    .wpf-window {
+      width: min(100%, 780px);
+      margin-inline: auto;
+      border-radius: 18px;
+      background: #f4f7fc;
+      border: 1px solid #d3dded;
+      box-shadow: 0 24px 60px -24px rgba(11, 27, 51, 0.32);
+      overflow: hidden;
+    }
+
+    .wpf-header {
+      min-height: 76px;
+      padding: 0.85rem 1.35rem;
+      background: linear-gradient(135deg, #0a5cff 0%, #0047e0 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      color: #ffffff;
+    }
+
+    .wpf-brand {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      min-width: 0;
+    }
+
+    .wpf-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.45rem;
+    }
+
+    .wpf-title-row strong {
+      font-family: var(--font-display);
+      font-size: 1.25rem;
+      font-weight: 800;
+    }
+
+    .wpf-title-row span {
+      font-size: 0.8rem;
+      color: #dce8ff;
+    }
+
+    .wpf-sub {
+      font-size: 0.78rem;
+      color: #dce8ff;
+      margin-top: 2px;
+    }
+
+    .wpf-win-btns {
+      display: flex;
+      gap: 0.4rem;
+      shrink: 0;
+    }
+
+    .wpf-win-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 0;
+      font-weight: 700;
+      font-size: 0.78rem;
+      display: grid;
+      place-items: center;
+      cursor: default;
+    }
+
+    .wpf-body {
+      padding: 1.15rem 1.35rem 1rem;
+    }
+
+    .wpf-card {
+      background: #ffffff;
+      border: 1px solid #e4eaf3;
+      border-radius: 14px;
+      padding: 0.9rem 1.05rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .wpf-card--accent {
+      background: #f8faff;
+      border-color: #9dc2ff;
+    }
+
+    .wpf-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .wpf-card-head h2,
+    .mobile-showcase-grid h2 {
+      font-size: 0.88rem;
+      font-weight: 700;
+      letter-spacing: 0;
+      color: var(--ink);
+    }
+
+    .wpf-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    .wpf-row-3 {
+      display: grid;
+      grid-template-columns: minmax(255px, 1.25fr) minmax(0, 1fr) auto auto;
+      gap: 0.45rem;
+      align-items: center;
+    }
+
+    .wpf-row-label {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr) auto;
+      gap: 0.5rem;
+      align-items: center;
+      margin-top: 0.5rem;
+    }
+
+    .wpf-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .wpf-input,
+    .wpf-select {
+      width: 100%;
+      min-height: 36px;
+      padding: 0.4rem 0.65rem;
+      border-radius: 8px;
+      border: 1px solid #dce8ff;
+      background: #f8faff;
+      color: var(--ink);
+      font-size: 0.8rem;
+    }
+
+    .wpf-input--mono {
+      font-family: var(--font-mono);
+    }
+
+    .wpf-btn-soft {
+      min-height: 36px;
+      padding: 0.4rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid #dce8ff;
+      background: #eef4ff;
+      color: #0a5cff;
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .wpf-btn-ghost {
+      min-height: 36px;
+      padding: 0.4rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid #d3dded;
+      background: #ffffff;
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .wpf-btn-primary {
+      min-height: 44px;
+      padding: 0.6rem 1.35rem;
+      border-radius: 11px;
+      border: 0;
+      background: #0a5cff;
+      color: #ffffff;
+      font-size: 0.88rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .wpf-btn-primary:hover {
+      background: #0047e0;
+    }
+
+    .wpf-hint {
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-top: 0.45rem;
+    }
+
+    .wpf-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 0.85rem;
+    }
+
+    .wpf-footer {
+      padding: 0.6rem 1.35rem;
+      border-top: 1px solid #e4eaf3;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .wpf-progress-box {
+      padding: 2.2rem 1.5rem;
+      text-align: center;
+    }
+
+    .wpf-progress-track {
+      max-width: 520px;
+      margin: 1.25rem auto 0.5rem;
+      height: 10px;
+      border-radius: 999px;
+      background: #dce8ff;
+      overflow: hidden;
+    }
+
+    .wpf-progress-fill {
+      width: 0%;
+      height: 100%;
+      background: #0a5cff;
+      transition: width 0.35s ease;
+    }
+
+    .wpf-done-badge {
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background: #e9fbf3;
+      border: 1px solid #bbf7d0;
+      color: #16a34a;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      shrink: 0;
+    }
+
+    /* Live Central Web & Mobile Frame -------------------------------------- */
+
+    .frame-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+
+    .frame-desktop {
+      width: 100%;
+      height: 700px;
+      border: 1px solid var(--line-strong);
+      border-radius: 16px;
+      background: #ffffff;
+      box-shadow: var(--shadow-md);
+    }
+
+    .mobile-showcase-grid {
+      display: grid;
+      grid-template-columns: 390px minmax(0, 1fr);
+      gap: 2rem;
+      align-items: center;
+    }
+
+    .phone-frame {
+      width: 390px;
+      max-width: 100%;
+      height: 720px;
+      border-radius: 34px;
+      border: 10px solid #0b1b33;
+      background: #f4f7fc;
+      overflow: hidden;
+      box-shadow: 0 28px 65px -24px rgba(11, 27, 51, 0.45);
+      margin-inline: auto;
+    }
+
+    .phone-frame iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    @media (max-width: 960px) {
+      .mobile-showcase-grid {
+        grid-template-columns: 1fr;
+      }
+      .wpf-row-3 {
+        grid-template-columns: 1fr;
+      }
+      .wpf-row-label {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../" aria-label="Climo — início">
+        <img class="brand-mark" src="../assets/logo-mark.svg" alt="" width="34" height="34">
+        <span class="brand-word">Climo<span class="brand-dot">.</span></span>
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="Navegação principal">
+        <a href="../#produto">Produto</a>
+        <a href="../#comparativo">Comparativo</a>
+        <a href="../#seguranca">Segurança</a>
+        <a href="../#download">Download</a>
+        <a href="./">Preview</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm header-cta" href="../mobile/?demo=1">Abrir App Demo</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="preview-page">
+    <div class="container">
+      <div class="preview-head">
+        <div>
+          <p class="eyebrow">Preview Interativo · Sem precisar instalar agora</p>
+          <h1>Veja exatamente o novo Instalador WPF, o Painel no PC e o App Mobile</h1>
+          <p>
+            Teste o passo a passo abaixo direto no navegador: clique em <strong>Instalar Climo 3.3.0</strong> na simulação do instalador para ver a nova tela de conclusão com os links do celular, ou explore a Central Web real funcionando ao vivo.
+          </p>
+        </div>
+
+        <div class="preview-switcher" role="tablist" aria-label="Visualizações do sistema Climo">
+          <button class="switch-tab is-active" type="button" data-pane="installer" role="tab" aria-selected="true">
+            1. Novo Instalador (WPF)
+          </button>
+          <button class="switch-tab" type="button" data-pane="desktop" role="tab" aria-selected="false">
+            2. Painel no Notebook (PC)
+          </button>
+          <button class="switch-tab" type="button" data-pane="mobile" role="tab" aria-selected="false">
+            3. App no Celular (PWA)
+          </button>
+        </div>
+      </div>
+
+      <div class="preview-stage">
+        <!-- PANE 1: SIMULADOR FIEL DO NOVO INSTALADOR WPF -->
+        <section class="preview-pane" data-panel="installer">
+          <div class="wpf-window" aria-label="Simulador interativo do novo Instalador WPF Climo 3.3.0">
+            <div class="wpf-header">
+              <div class="wpf-brand">
+                <svg class="climo-mascot" width="44" height="44" viewBox="0 0 64 64" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="wpfMascotGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#0A5CFF"/>
+                      <stop offset="55%" stop-color="#2596FF"/>
+                      <stop offset="100%" stop-color="#49D6FF"/>
+                    </linearGradient>
+                  </defs>
+                  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#wpfMascotGrad)"/>
+                  <rect x="5" y="5" width="54" height="54" rx="15" fill="none" stroke="rgba(255,255,255,0.34)" stroke-width="1.5"/>
+                  <path class="climo-mascot-spark" d="M49 12.5L50.5 16L54 17.5L50.5 19L49 22.5L47.5 19L44 17.5L47.5 16L49 12.5Z" fill="#FFFFFF"/>
+                  <rect class="climo-mascot-eye" x="20" y="25" width="6.5" height="9" rx="3.25" fill="#FFFFFF"/>
+                  <rect class="climo-mascot-eye" x="37.5" y="25" width="6.5" height="9" rx="3.25" fill="#FFFFFF"/>
+                  <path d="M23.5 40.5C26.5 44.5 37.5 44.5 40.5 40.5" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+                </svg>
+                <div>
+                  <div class="wpf-title-row">
+                    <strong>Climo.</strong>
+                    <span id="wpf-step-badge">- Configuracao Inicial (v3.3.0)</span>
+                  </div>
+                  <div class="wpf-sub">Assistente para Windows com Central Web, Voz e Acesso pelo Celular</div>
+                </div>
+              </div>
+              <div class="wpf-win-btns" aria-hidden="true">
+                <span class="wpf-win-btn">-</span>
+                <span class="wpf-win-btn">X</span>
+              </div>
+            </div>
+
+            <!-- STEP 1 -->
+            <div class="wpf-body" id="wpf-step-1">
+              <div class="wpf-card">
+                <div class="wpf-card-head">
+                  <h2>01. Pasta de instalacao e atalhos (sem senha de administrador)</h2>
+                </div>
+                <div class="wpf-row">
+                  <input class="wpf-input wpf-input--mono" type="text" value="C:\Users\Isaque\AppData\Local\Climo" readonly>
+                  <button class="wpf-btn-ghost" type="button">Procurar</button>
+                </div>
+                <label class="wpf-hint" style="display:flex;align-items:center;gap:0.45rem;margin-top:0.65rem;">
+                  <input type="checkbox" checked> Criar atalho na Area de Trabalho e abrir junto com o Windows
+                </label>
+              </div>
+
+              <div class="wpf-card">
+                <div class="wpf-card-head">
+                  <h2>02. Inteligencia Artificial (pode mudar depois dentro do painel)</h2>
+                  <a class="text-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="font-size:0.76rem;">Obter chave Gemini gratis</a>
+                </div>
+                <div class="wpf-row-3">
+                  <select class="wpf-select" id="wpf-provider">
+                    <option value="gemini" selected>Google Gemini (Recomendado - com visao)</option>
+                    <option value="deepseek">DeepSeek API (Texto e codigo)</option>
+                    <option value="ollama">Ollama Offline (Gratis sem internet)</option>
+                  </select>
+                  <input class="wpf-input" id="wpf-key" type="password" placeholder="Cole sua chave ou deixe para depois">
+                  <button class="wpf-btn-soft" type="button" id="wpf-paste-btn">Colar</button>
+                  <button class="wpf-btn-ghost" type="button" id="wpf-eye-btn">Ver</button>
+                </div>
+                <p class="wpf-hint">Dica: pode deixar a chave em branco agora e colar depois na aba Sistema da Central Web.</p>
+              </div>
+
+              <div class="wpf-card">
+                <div class="wpf-card-head">
+                  <h2>03. Central Web &amp; Conexao pelo Celular</h2>
+                  <span style="font-size:0.76rem;color:var(--ink);font-weight:600;">Porta 8787 ativa</span>
+                </div>
+                <div class="wpf-row-label">
+                  <span class="wpf-label">Modo de acesso:</span>
+                  <select class="wpf-select" id="wpf-net-mode" style="grid-column:2 / -1;">
+                    <option value="wifi" selected>Wi-Fi de casa/escritorio (Abre direto no celular pelo IP da rede)</option>
+                    <option value="tailscale">Somente neste PC ou via Tailscale / Tunel (127.0.0.1 privado)</option>
+                  </select>
+                </div>
+                <div class="wpf-row-label">
+                  <span class="wpf-label">Codigo de acesso:</span>
+                  <input class="wpf-input wpf-input--mono" id="wpf-token-input" type="text" value="climo_k9P2mX7qR4tV8wZ1" readonly>
+                  <button class="wpf-btn-ghost" type="button" id="wpf-new-token">Gerar outro</button>
+                </div>
+              </div>
+
+              <div class="wpf-actions">
+                <span class="wpf-hint" style="margin:0;">Prepara Python, Central Web e sobe o servidor antes de abrir o painel.</span>
+                <button class="wpf-btn-primary" type="button" id="wpf-install-btn">Instalar Climo 3.3.0</button>
+              </div>
+            </div>
+
+            <!-- STEP 2 -->
+            <div class="wpf-body" id="wpf-step-2" hidden>
+              <div class="wpf-card wpf-progress-box">
+                <svg class="climo-mascot" width="60" height="60" viewBox="0 0 64 64" style="margin-inline:auto;" aria-hidden="true">
+                  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#wpfMascotGrad)"/>
+                  <path class="climo-mascot-spark" d="M49 12.5L50.5 16L54 17.5L50.5 19L49 22.5L47.5 19L44 17.5L47.5 16L49 12.5Z" fill="#FFFFFF"/>
+                  <rect class="climo-mascot-eye" x="20" y="25" width="6.5" height="9" rx="3.25" fill="#FFFFFF"/>
+                  <rect class="climo-mascot-eye" x="37.5" y="25" width="6.5" height="9" rx="3.25" fill="#FFFFFF"/>
+                  <path d="M23.5 40.5C26.5 44.5 37.5 44.5 40.5 40.5" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+                </svg>
+                <h2 id="wpf-install-status" style="margin-top:0.85rem;font-size:1.1rem;font-weight:800;color:var(--ink);">Copiando arquivos e Central Web...</h2>
+                <p id="wpf-install-sub" style="font-size:0.84rem;color:var(--muted);margin-top:0.25rem;">Configurando ambiente sem abrir janela preta de terminal.</p>
+                <div class="wpf-progress-track">
+                  <div class="wpf-progress-fill" id="wpf-progress-fill"></div>
+                </div>
+                <div class="tabular" id="wpf-progress-pct" style="font-family:var(--font-mono);font-size:0.8rem;font-weight:700;color:#0a5cff;">15%</div>
+              </div>
+            </div>
+
+            <!-- STEP 3 -->
+            <div class="wpf-body" id="wpf-step-3" hidden>
+              <div class="wpf-card" style="display:flex;align-items:center;gap:0.9rem;">
+                <div class="wpf-done-badge">OK</div>
+                <div>
+                  <h2 style="font-size:1rem;font-weight:800;color:var(--ink);">Climo instalado e rodando na porta 8787!</h2>
+                  <p style="font-size:0.8rem;color:var(--muted);margin-top:2px;">Seu servidor web ja esta ativo. Clique no botao abaixo para abrir a tela moderna no navegador.</p>
+                </div>
+              </div>
+
+              <div class="wpf-card wpf-card--accent">
+                <div class="wpf-card-head">
+                  <h2>Link pronto para conectar seu Celular</h2>
+                </div>
+                <p style="font-size:0.78rem;color:var(--muted);margin-bottom:0.65rem;">
+                  Copie o link abaixo e abra no celular, ou abra <code>/mobile/</code> no navegador do celular e cole este link:
+                </p>
+                <div class="wpf-row">
+                  <input class="wpf-input wpf-input--mono" id="wpf-done-phone" type="text" readonly style="background:#ffffff;">
+                  <button class="wpf-btn-soft" type="button" id="wpf-copy-phone">Copiar link do celular</button>
+                </div>
+                <p class="wpf-hint" style="color:#0047e0;">
+                  App instalavel para celular (Android &amp; iOS): https://isaque-medeiros.github.io/Gemini-Integration-Projetc/mobile/
+                </p>
+              </div>
+
+              <div class="wpf-card">
+                <div class="wpf-card-head">
+                  <h2>Link da Central no Computador (PC)</h2>
+                </div>
+                <div class="wpf-row">
+                  <input class="wpf-input wpf-input--mono" id="wpf-done-pc" type="text" readonly>
+                  <button class="wpf-btn-ghost" type="button" id="wpf-copy-pc">Copiar</button>
+                </div>
+              </div>
+
+              <div class="wpf-actions">
+                <button class="wpf-btn-ghost" type="button" id="wpf-reset-btn">Simular instalacao novamente</button>
+                <button class="wpf-btn-primary" type="button" id="wpf-open-panel-btn">Abrir Painel do Climo agora</button>
+              </div>
+            </div>
+
+            <div class="wpf-footer">
+              <span>Isaque de Medeiros Pinto - CNPJ 69.410.752/0001-27</span>
+              <span>GitHub oficial</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANE 2: CENTRAL WEB REAL NO PC -->
+        <section class="preview-pane" data-panel="desktop" hidden>
+          <div class="frame-toolbar">
+            <div>
+              <strong style="font-size:0.95rem;color:var(--ink);">Painel Real do Computador (React · Modo Demo)</strong>
+              <span style="display:block;font-size:0.8rem;color:var(--muted);">Alterne entre Chat Jarvis e Sistema para ver onde cola a chave de IA e copia o link do celular.</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
+              <button class="btn btn-secondary btn-sm" type="button" data-desktop-src="../mobile/?demo=1&view=chat">Ver Chat &amp; Mascote</button>
+              <button class="btn btn-primary btn-sm" type="button" data-desktop-src="../mobile/?demo=1&view=security">Ver Configuracao &amp; Link Celular</button>
+            </div>
+          </div>
+          <iframe class="frame-desktop" id="desktop-preview-iframe" src="../mobile/?demo=1&view=security" title="Preview da Central Web Climo no Computador"></iframe>
+        </section>
+
+        <!-- PANE 3: APP MOBILE REAL EM MOLDURA DE TELEFONE -->
+        <section class="preview-pane" data-panel="mobile" hidden>
+          <div class="mobile-showcase-grid">
+            <div class="phone-frame">
+              <iframe id="mobile-preview-iframe" src="../mobile/?demo=1&view=chat" title="Preview do App Climo Mobile no Celular"></iframe>
+            </div>
+
+            <div class="wpf-card" style="padding:1.5rem;">
+              <p class="section-kicker">Climo Mobile · Android &amp; iPhone</p>
+              <h2 style="font-size:1.42rem;font-weight:800;letter-spacing:-0.015em;line-height:1.2;margin-bottom:0.75rem;">Mesma interface viva no celular, instalavel na tela inicial</h2>
+              <p style="font-size:0.92rem;color:var(--muted);margin-bottom:1.1rem;">
+                Ao finalizar a instalacao no computador em casa, voce copia o link pronto que aparece na tela final do instalador (ou na aba <strong>Sistema</strong>) e cola no aplicativo do celular uma unica vez.
+              </p>
+              <ul class="check-list" style="margin-bottom:1.35rem;">
+                <li>Mascote azul arredondado vivo reagindo ao vivo durante tarefas</li>
+                <li>Chat estilo Gemini com botao de Print rapido, Stream ao Vivo embutido e Mídias</li>
+                <li>Alternar entre modo Wi-Fi (mesma rede) e Tailscale/Tunel a qualquer momento</li>
+              </ul>
+              <div style="display:flex;flex-wrap:wrap;gap:0.75rem;">
+                <a class="btn btn-primary btn-lg" href="../mobile/">Abrir Tela de Login Mobile</a>
+                <a class="btn btn-secondary btn-lg" href="../mobile/?demo=1&view=chat">Testar Demo em Tela Cheia</a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var tabs = document.querySelectorAll('.switch-tab');
+      var panes = document.querySelectorAll('.preview-pane');
+
+      function openPane(key) {
+        tabs.forEach(function (t) {
+          var on = t.getAttribute('data-pane') === key;
+          t.classList.toggle('is-active', on);
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        panes.forEach(function (p) {
+          p.hidden = p.getAttribute('data-panel') !== key;
+        });
+      }
+
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          openPane(tab.getAttribute('data-pane'));
+        });
+      });
+
+      document.querySelectorAll('[data-desktop-src]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var iframe = document.getElementById('desktop-preview-iframe');
+          if (iframe) iframe.src = btn.getAttribute('data-desktop-src');
+        });
+      });
+
+      var step1 = document.getElementById('wpf-step-1');
+      var step2 = document.getElementById('wpf-step-2');
+      var step3 = document.getElementById('wpf-step-3');
+      var badge = document.getElementById('wpf-step-badge');
+      var fill = document.getElementById('wpf-progress-fill');
+      var pct = document.getElementById('wpf-progress-pct');
+      var stTitle = document.getElementById('wpf-install-status');
+      var stSub = document.getElementById('wpf-install-sub');
+      var tokenInput = document.getElementById('wpf-token-input');
+      var netMode = document.getElementById('wpf-net-mode');
+      var keyInput = document.getElementById('wpf-key');
+
+      document.getElementById('wpf-paste-btn').addEventListener('click', function () {
+        keyInput.value = 'AIzaSyDemoClimoPreviewKey12345';
+      });
+      document.getElementById('wpf-eye-btn').addEventListener('click', function () {
+        keyInput.type = keyInput.type === 'password' ? 'text' : 'password';
+      });
+      document.getElementById('wpf-new-token').addEventListener('click', function () {
+        tokenInput.value = 'climo_' + Math.random().toString(36).slice(2, 12);
+      });
+
+      document.getElementById('wpf-install-btn').addEventListener('click', function () {
+        step1.hidden = true;
+        step2.hidden = false;
+        step3.hidden = true;
+        badge.textContent = '- Instalando Climo 3.3.0';
+
+        var stages = [
+          { p: 25, t: 'Copiando arquivos e Central Web...', s: 'Instalando motor e interface grafica em %LOCALAPPDATA%.' },
+          { p: 58, t: 'Preparando ambiente Python e bandeja...', s: 'Configurando servidor HTTP e FastAPI sem janela de terminal.' },
+          { p: 88, t: 'Subindo Painel na porta 8787...', s: 'Liberando conexao e validando /health.' },
+          { p: 100, t: 'Concluido!', s: 'Painel pronto.' }
+        ];
+
+        var i = 0;
+        function nextStage() {
+          var cur = stages[i];
+          fill.style.width = cur.p + '%';
+          pct.textContent = cur.p + '%';
+          stTitle.textContent = cur.t;
+          stSub.textContent = cur.s;
+          i += 1;
+          if (i < stages.length) {
+            window.setTimeout(nextStage, 650);
+          } else {
+            window.setTimeout(function () {
+              var tok = tokenInput.value;
+              var hostIp = netMode.value === 'wifi' ? '192.168.1.42' : '127.0.0.1';
+              document.getElementById('wpf-done-pc').value = 'http://127.0.0.1:8787/?token=' + tok;
+              document.getElementById('wpf-done-phone').value = 'http://' + hostIp + ':8787/?token=' + tok;
+              step2.hidden = true;
+              step3.hidden = false;
+              badge.textContent = '- Pronto para usar';
+            }, 450);
+          }
+        }
+        nextStage();
+      });
+
+      document.getElementById('wpf-copy-phone').addEventListener('click', function (e) {
+        var val = document.getElementById('wpf-done-phone').value;
+        if (navigator.clipboard) navigator.clipboard.writeText(val).catch(function () {});
+        e.target.textContent = 'Copiado!';
+        window.setTimeout(function () { e.target.textContent = 'Copiar link do celular'; }, 1800);
+      });
+
+      document.getElementById('wpf-copy-pc').addEventListener('click', function (e) {
+        var val = document.getElementById('wpf-done-pc').value;
+        if (navigator.clipboard) navigator.clipboard.writeText(val).catch(function () {});
+        e.target.textContent = 'Copiado!';
+        window.setTimeout(function () { e.target.textContent = 'Copiar'; }, 1800);
+      });
+
+      document.getElementById('wpf-reset-btn').addEventListener('click', function () {
+        step3.hidden = true;
+        step2.hidden = true;
+        step1.hidden = false;
+        badge.textContent = '- Configuracao Inicial (v3.3.0)';
+      });
+
+      document.getElementById('wpf-open-panel-btn').addEventListener('click', function () {
+        openPane('desktop');
+      });
+    })();
+  </script>
+</body>
+</html>

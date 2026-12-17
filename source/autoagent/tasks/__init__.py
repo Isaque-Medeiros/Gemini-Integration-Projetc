@@ -12,6 +12,7 @@ from .code import rodar_harness_desenvolvimento, publicar_no_github, resolver_ba
 from .native_coder import rodar_codigo_nativo
 from .script_local import rodar_script_local
 from .system_shell import ACOES_SUPORTADAS, rodar_system_shell
+from .pc_assistant import executar_pc_assistant
 
 __all__ = [
     "criar_documento_docx",
@@ -24,5 +25,6 @@ __all__ = [
     "publicar_no_github",
     "rodar_script_local",
     "rodar_system_shell",
+    "executar_pc_assistant",
     "ACOES_SUPORTADAS",
 ]

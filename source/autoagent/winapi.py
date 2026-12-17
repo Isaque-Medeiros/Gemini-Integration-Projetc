@@ -196,3 +196,127 @@ def encontrar_janela(titulo: str, *, exato: bool = False) -> dict[str, Any] | No
         if (atual == alvo) if exato else (alvo in atual):
             return janela
     return None
+
+
+# Constantes adicionais para posicionamento e controle de janela
+SW_MAXIMIZE = 3
+SW_MINIMIZE = 6
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+WM_CLOSE = 0x0010
+MONITOR_DEFAULTTONEAREST = 2
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def monitor_trabalho_rect(hwnd: int | None = None) -> tuple[int, int, int, int]:
+    """Retorna ``(x, y, largura, altura)`` da área útil do monitor (sem barra de tarefas)."""
+    if not SOLO_WINDOWS:
+        return (0, 0, 1920, 1040)
+    try:
+        target = int(hwnd or _user32.GetForegroundWindow() or 0)
+        hmon = _user32.MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST)
+        if hmon:
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            if _user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                rc = info.rcWork
+                w = max(200, int(rc.right - rc.left))
+                h = max(200, int(rc.bottom - rc.top))
+                return (int(rc.left), int(rc.top), w, h)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sw = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
+        sh = int(_user32.GetSystemMetrics(SM_CYSCREEN) or 1080)
+        return (0, 0, sw, max(200, sh - 40))
+    except Exception:  # noqa: BLE001
+        return (0, 0, 1920, 1040)
+
+
+def mover_redimensionar(hwnd: int, x: int, y: int, largura: int, altura: int) -> bool:
+    """Move e redimensiona a janela para o retângulo informado."""
+    if not SOLO_WINDOWS or not hwnd:
+        return False
+    try:
+        if _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd):
+            _user32.ShowWindow(hwnd, SW_RESTORE)
+        ok = bool(
+            _user32.SetWindowPos(
+                int(hwnd),
+                0,
+                int(x),
+                int(y),
+                max(120, int(largura)),
+                max(120, int(altura)),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        )
+        _cache.invalidar()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def encaixar_janela(hwnd: int, lado: str = "left") -> bool:
+    """Encaixa a janela na metade ``left``, ``right``, ``top`` ou ``bottom`` do monitor."""
+    if not SOLO_WINDOWS or not hwnd:
+        return False
+    mx, my, mw, mh = monitor_trabalho_rect(hwnd)
+    op = (lado or "left").strip().lower()
+    if op == "left":
+        return mover_redimensionar(hwnd, mx, my, mw // 2, mh) and focar(hwnd)
+    if op == "right":
+        half = mw // 2
+        return mover_redimensionar(hwnd, mx + half, my, mw - half, mh) and focar(hwnd)
+    if op == "top":
+        return mover_redimensionar(hwnd, mx, my, mw, mh // 2) and focar(hwnd)
+    if op == "bottom":
+        half_h = mh // 2
+        return mover_redimensionar(hwnd, mx, my + half_h, mw, mh - half_h) and focar(hwnd)
+    return False
+
+
+def maximizar_janela(hwnd: int) -> bool:
+    if not SOLO_WINDOWS or not hwnd:
+        return False
+    try:
+        focar(hwnd)
+        ok = bool(_user32.ShowWindow(int(hwnd), SW_MAXIMIZE))
+        _cache.invalidar()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def minimizar_janela(hwnd: int) -> bool:
+    if not SOLO_WINDOWS or not hwnd:
+        return False
+    try:
+        ok = bool(_user32.ShowWindow(int(hwnd), SW_MINIMIZE))
+        _cache.invalidar()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def fechar_janela(hwnd: int) -> bool:
+    """Solicita fechamento gracioso da janela via ``WM_CLOSE``."""
+    if not SOLO_WINDOWS or not hwnd:
+        return False
+    try:
+        ok = bool(_user32.PostMessageW(int(hwnd), WM_CLOSE, 0, 0))
+        _cache.invalidar()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+

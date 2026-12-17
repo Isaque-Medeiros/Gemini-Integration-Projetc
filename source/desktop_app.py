@@ -295,6 +295,16 @@ def _load_tray_image(install_dir: Path):
     return img
 
 
+def _is_server_alive(port: int) -> bool:
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.2) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def open_control_window(url: str) -> bool:
     """Abre a Central de Controle Web em WebView2 nativa ou fallback navegador."""
     try:
@@ -314,6 +324,154 @@ def open_control_window(url: str) -> bool:
         return False
 
 
+def show_desktop_hub_window(
+    *,
+    control_url: str,
+    phone_url: str,
+    bind_host: str,
+    port: int,
+    on_shutdown: Any,
+) -> None:
+    """Painel nativo leve quando WebView2/Bandeja não ficam bloqueando a thread principal.
+
+    Mantém o servidor HTTP + worker ativos e exibe os links prontos para PC e Celular.
+    """
+    try:
+        import tkinter as tk
+    except Exception:
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            on_shutdown()
+        return
+
+    root = tk.Tk()
+    root.title(f"Climo v{__version__} — Conectado")
+    root.geometry("540x360")
+    root.resizable(False, False)
+    root.configure(bg="#F4F7FC")
+
+    header = tk.Frame(root, bg="#0A5CFF", height=68)
+    header.pack(fill="x")
+    header.pack_propagate(False)
+    tk.Label(
+        header,
+        text="Climo em execução",
+        font=("Segoe UI", 14, "bold"),
+        fg="#FFFFFF",
+        bg="#0A5CFF",
+    ).pack(anchor="w", padx=20, pady=(12, 0))
+    tk.Label(
+        header,
+        text=f"Central Web ativa na porta {port} ({'Wi-Fi + PC' if bind_host == '0.0.0.0' else 'PC / Tailscale'})",
+        font=("Segoe UI", 9),
+        fg="#DCE8FF",
+        bg="#0A5CFF",
+    ).pack(anchor="w", padx=20)
+
+    body = tk.Frame(root, bg="#FFFFFF", highlightbackground="#DCE8FF", highlightthickness=1)
+    body.pack(fill="both", expand=True, padx=18, pady=16)
+
+    tk.Label(
+        body,
+        text="Link para usar no Celular (Wi-Fi ou Tailscale):",
+        font=("Segoe UI", 9, "bold"),
+        fg="#0B1B33",
+        bg="#FFFFFF",
+    ).pack(anchor="w", padx=16, pady=(14, 4))
+
+    phone_entry = tk.Entry(
+        body,
+        font=("Consolas", 9),
+        fg="#0B1B33",
+        bg="#F8FAFF",
+        relief="solid",
+        bd=1,
+    )
+    phone_entry.insert(0, phone_url)
+    phone_entry.configure(state="readonly")
+    phone_entry.pack(fill="x", padx=16, ipady=6)
+
+    status_var = tk.StringVar(
+        value="Dica: você também pode configurar suas chaves Gemini/DeepSeek direto na Central Web."
+    )
+
+    def _copy_phone() -> None:
+        root.clipboard_clear()
+        root.clipboard_append(phone_url)
+        root.update()
+        status_var.set("Link do celular copiado! Agora cole no navegador do celular ou em /mobile/.")
+
+    def _open_web() -> None:
+        webbrowser.open(control_url)
+
+    actions = tk.Frame(body, bg="#FFFFFF")
+    actions.pack(fill="x", padx=16, pady=(14, 8))
+
+    tk.Button(
+        actions,
+        text="Abrir Painel no Navegador",
+        command=_open_web,
+        bg="#0A5CFF",
+        fg="#FFFFFF",
+        activebackground="#0047E0",
+        activeforeground="#FFFFFF",
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padx=14,
+        pady=8,
+        cursor="hand2",
+    ).pack(side="left")
+
+    tk.Button(
+        actions,
+        text="Copiar Link do Celular",
+        command=_copy_phone,
+        bg="#EEF4FF",
+        fg="#0A5CFF",
+        activebackground="#DCE8FF",
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padx=14,
+        pady=8,
+        cursor="hand2",
+    ).pack(side="left", padx=(8, 0))
+
+    tk.Label(
+        body,
+        textvariable=status_var,
+        font=("Segoe UI", 8),
+        fg="#5A6B85",
+        bg="#FFFFFF",
+        justify="left",
+        wraplength=468,
+    ).pack(anchor="w", padx=16, pady=(6, 12))
+
+    def _close_all() -> None:
+        on_shutdown()
+        root.destroy()
+
+    footer = tk.Frame(root, bg="#F4F7FC")
+    footer.pack(fill="x", padx=18, pady=(0, 14))
+    tk.Button(
+        footer,
+        text="Encerrar Servidor Climo",
+        command=_close_all,
+        bg="#FFFFFF",
+        fg="#DC2626",
+        relief="solid",
+        bd=1,
+        font=("Segoe UI", 8),
+        padx=10,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="right")
+
+    root.protocol("WM_DELETE_WINDOW", _close_all)
+    root.mainloop()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Climo Desktop App (WebView2 + Bandeja)")
     parser.add_argument("--headless", action="store_true", help="Não abre janela gráfica na inicialização")
@@ -325,10 +483,22 @@ def main(argv: list[str] | None = None) -> int:
     cfg.ensure_dirs()
     setup_logging(cfg.logs_dir)
 
-    # Migração automática silenciosa de .env legado quando houver
+    # Migração/sincronização automática silenciosa de .env atualizado pelo instalador
     legacy_env = cfg.install_dir / ".env"
-    if legacy_env.is_file() and not (cfg.data_dir / "settings.json").exists():
-        migrate_env_to_settings_and_keyring(legacy_env, cfg.data_dir, scrub_env_secrets=False)
+    settings_file = cfg.data_dir / "settings.json"
+    if legacy_env.is_file() and (
+        not settings_file.exists() or legacy_env.stat().st_mtime > settings_file.stat().st_mtime
+    ):
+        from autoagent.settings_store import SECRET_ENV_KEYS, SETTING_ENV_MAP
+
+        migrate_env_to_settings_and_keyring(
+            legacy_env,
+            cfg.data_dir,
+            scrub_env_secrets=False,
+            overwrite_existing=True,
+        )
+        for env_key in (*SETTING_ENV_MAP.keys(), *SECRET_ENV_KEYS):
+            os.environ.pop(env_key, None)
         cfg = Config.load()
         cfg.ensure_dirs()
 
@@ -337,7 +507,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     token = ensure_control_token(cfg)
-    port = args.port if args.port > 0 else _find_free_port(cfg.inbox_port or 8787)
+    preferred_port = args.port if args.port > 0 else (cfg.inbox_port or 8787)
+
+    # Se a Central Web já estiver rodando nesta porta, apenas abre no navegador e sai limpo.
+    if not args.headless and _is_server_alive(preferred_port):
+        existing_url = f"http://127.0.0.1:{preferred_port}/?token={token}"
+        webbrowser.open(existing_url)
+        return 0
+
+    port = args.port if args.port > 0 else _find_free_port(preferred_port)
     svc = ControlPlaneService(cfg, auto_dispatch=True)
     svc.start_worker()
 
@@ -359,13 +537,21 @@ def main(argv: list[str] | None = None) -> int:
     lan_host = _detectar_ip_lan_local() if bind_host == "0.0.0.0" else "127.0.0.1"
     phone_url = f"http://{lan_host}:{port}/?token={token}"
     paused_state = {"paused": False}
+    stopped = {"flag": False}
 
     def _shutdown():
+        if stopped["flag"]:
+            return
+        stopped["flag"] = True
         failsafe.stop()
         svc.stop_worker()
-        srv.shutdown()
-        srv.server_close()
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass
 
+    tray_started = False
     try:
         import pystray  # type: ignore[import-not-found]
 
@@ -384,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
             _copiar_texto_clipboard(phone_url)
 
         def _show_models(_icon, _item):
-            webbrowser.open(f"http://127.0.0.1:{port}/?token={token}")
+            webbrowser.open(control_url)
 
         def _quit(icon, _item):
             icon.stop()
@@ -401,19 +587,30 @@ def main(argv: list[str] | None = None) -> int:
             pystray.MenuItem("Sair do Climo", _quit),
         )
         tray = pystray.Icon("climo", icon_img, f"Climo v{__version__}", menu)
+        tray_started = True
 
         if not args.headless:
             threading.Thread(target=open_control_window, args=(control_url,), daemon=True).start()
         tray.run()
     except Exception:
-        if not args.headless:
-            open_control_window(control_url)
-        else:
-            try:
-                while server_thread.is_alive():
-                    time.sleep(0.5)
-            except KeyboardInterrupt:
-                pass
+        if not tray_started:
+            if not args.headless:
+                used_webview = open_control_window(control_url)
+                if not used_webview:
+                    show_desktop_hub_window(
+                        control_url=control_url,
+                        phone_url=phone_url,
+                        bind_host=bind_host,
+                        port=port,
+                        on_shutdown=_shutdown,
+                    )
+            else:
+                try:
+                    while server_thread.is_alive():
+                        time.sleep(0.5)
+                except KeyboardInterrupt:
+                    pass
+    finally:
         _shutdown()
 
     return 0

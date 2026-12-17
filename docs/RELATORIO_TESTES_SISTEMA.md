@@ -118,3 +118,18 @@
 ```text
 [Colar aqui o resumo das saídas de pytest, ruff, npm build, qa-site.mjs e build do instalador]
 ```
+
+---
+
+## 5. Atualização Pós-Diagnóstico (Instalador WPF, Fix de Inicialização e Preview Interativo)
+
+- **Correção crítica em `source/desktop_app.py`, `source/AutoAgent.bat` e `source/requirements.txt`:**
+  - Descomentado `pystray>=0.19.5` em `requirements.txt`.
+  - Corrigida saída prematura do servidor HTTP na porta `8787` quando `pystray` não estava disponível, adicionando janela nativa de fallback (`show_desktop_hub_window`) com links copiáveis para PC e Celular + reuso de instância já ativa (`_is_server_alive`).
+  - `AutoAgent.bat` passa a preparar `venv` + dependências na primeira execução e lançar `pythonw.exe desktop_app.py` sem manter janela preta aberta.
+- **Novo Instalador WPF (`source/installer/AutoAgent-Setup.ps1` + `AutoAgent.iss` + `build_exe.py`):**
+  - Substituído WinForms por janela WPF limpa em 3 estágios (Configuração inicial -> Progresso com bootstrap `venv`/Playwright + health-check porta `8787` -> Tela de Conclusão com links prontos para Celular e PC e botão direto para abrir o painel). Mantido 100% ASCII.
+  - Atualizado `build_exe.py` com `-WindowStyle Hidden` / `CreateNoWindow = true`. Nota: como `csc.exe` e `ISCC.exe` exigem Windows, o binário `.exe` deve ser compilado no Windows (`python source/installer/build_exe.py`); enquanto isso, `/downloads/Climo-3.3.0.zip` foi regerado com todas as correções (`SHA-256: 923b805e96b03f7b7b39d28b3bdefbb254ec7ab9e985fd9e786e1b2c8d55`).
+- **Preview Interativo (`/preview/` e `?demo=1` no PWA):**
+  - Adicionado modo Demo (`?demo=1`) em `source/control-ui/` (Chat, Tela ao Vivo simulada, Timeline, Mídias e Painel Sistema com link de pareamento e chaves) e página `/preview/` integrando simulador WPF + Central Web PC + Moldura Mobile sem exigir instalação local.
+

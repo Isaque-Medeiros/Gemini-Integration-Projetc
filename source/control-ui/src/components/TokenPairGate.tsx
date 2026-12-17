@@ -6,11 +6,12 @@ import { PWAInstallButton } from './PWAInstallButton'
 
 interface TokenPairGateProps {
   onConnect: (token: string) => Promise<void>
+  onEnterDemo?: () => void
   error: string
   connecting: boolean
 }
 
-export function TokenPairGate({ onConnect, error, connecting }: TokenPairGateProps) {
+export function TokenPairGate({ onConnect, onEnterDemo, error, connecting }: TokenPairGateProps) {
   const [token, setToken] = useState('')
   const [serverUrl, setServerUrl] = useState(() => getSavedServerUrl())
   const [showServerField, setShowServerField] = useState(() => Boolean(getSavedServerUrl()))
@@ -183,6 +184,16 @@ export function TokenPairGate({ onConnect, error, connecting }: TokenPairGatePro
             <ShieldCheck className="w-4 h-4" />
             {connecting ? 'Conectando ao PC...' : 'Entrar no Climo'}
           </button>
+
+          {onEnterDemo && (
+            <button
+              type="button"
+              onClick={onEnterDemo}
+              className="w-full min-h-[44px] py-2 px-4 bg-[#F8FAFF] hover:bg-[#EEF4FF] border border-[#DCE8FF] text-[#0A5CFF] font-semibold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer"
+            >
+              Ver Preview das Telas (sem conectar PC agora)
+            </button>
+          )}
         </form>
 
         <div className="pt-4 border-t border-[#E4EAF3] text-xs text-[#5A6B85] leading-relaxed">

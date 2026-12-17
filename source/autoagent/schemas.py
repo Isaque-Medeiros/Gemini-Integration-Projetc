@@ -42,6 +42,8 @@ TIPOS: tuple[str, ...] = (
     "captura_midia",
     "gerenciar_contas_google",
     "system_guardian",
+    "pc_assistant",
+    "agendamento",
 )
 
 SHELLS: tuple[str, ...] = ("powershell", "pwsh", "cmd")
@@ -54,6 +56,30 @@ ACOES_GUARDIAN: tuple[str, ...] = (
     "listar_apps", "abrir", "fechar", "instalar", "desinstalar", "processos",
     "travados", "conexoes", "scan", "status_defender", "assinatura", "auditar",
 )
+ACOES_PC_ASSISTANT: tuple[str, ...] = (
+    "buscar_arquivos",
+    "organizar_pasta",
+    "renomear_em_lote",
+    "encontrar_duplicados",
+    "compactar_zip",
+    "extrair_zip",
+    "ler_documento",
+    "criar_documento",
+    "converter_documento",
+    "ler_clipboard",
+    "escrever_clipboard",
+    "copiar_arquivo_clipboard",
+    "controlar_janela",
+    "controlar_midia",
+    "alternar_tema",
+    "notificar_toast",
+    "telemetria_sistema",
+    "limpar_temporarios",
+    "processar_imagem",
+    "ocr_arquivo",
+    "buscar_url",
+)
+ACOES_AGENDAMENTO: tuple[str, ...] = ("criar", "listar", "remover", "pausar", "retomar")
 TIPOS_SCAN: tuple[str, ...] = ("rapida", "completa", "arquivo")
 BACKENDS_CODIGO: tuple[str, ...] = ("auto", "native", "dsh")
 MODOS_GIT: tuple[str, ...] = ("auto", "criar_repo", "commit_e_push", "pr")
@@ -152,6 +178,15 @@ class Order:
     branch_pr: str = ""
     comando_servidor: str = ""
     porta_servidor: int = 0
+
+    # --- PC Assistant & Agendamento ---
+    parametros: dict[str, Any] = field(default_factory=dict)
+    delay_s: int = 0
+    interval_s: int = 0
+    daily_time: str = ""
+    schedule_id: str = ""
+    trigger_type: str = ""
+    ordem_agendada: dict[str, Any] = field(default_factory=dict)
 
     _raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -382,6 +417,39 @@ class Order:
                     erros.append(f"Campo 'scan_type' inválido: {scan_type!r}. Use: {', '.join(TIPOS_SCAN)}.")
                 if scan_type == "arquivo" and not caminho:
                     erros.append("scan_type='arquivo' exige o campo 'caminho'.")
+        elif tipo == "pc_assistant":
+            acao = acao or "telemetria_sistema"
+            if acao not in ACOES_PC_ASSISTANT:
+                erros.append(
+                    f"Campo 'acao' inválido para 'pc_assistant': {acao!r}. Use: {', '.join(ACOES_PC_ASSISTANT)}."
+                )
+        elif tipo == "agendamento":
+            acao = acao or "listar"
+            if acao not in ACOES_AGENDAMENTO:
+                erros.append(
+                    f"Campo 'acao' inválido para 'agendamento': {acao!r}. Use: {', '.join(ACOES_AGENDAMENTO)}."
+                )
+
+        parametros_bruto = raw.get("parametros")
+        parametros: dict[str, Any] = {}
+        if parametros_bruto is not None:
+            if not isinstance(parametros_bruto, Mapping):
+                erros.append("Campo 'parametros' deve ser um objeto JSON.")
+            else:
+                parametros = dict(parametros_bruto)
+
+        delay_s = max(0, _as_int(raw.get("delay_s"), 0))
+        interval_s = max(0, _as_int(raw.get("interval_s"), 0))
+        daily_time = str(raw.get("daily_time") or "").strip()
+        schedule_id = str(raw.get("schedule_id") or "").strip()
+        trigger_type = str(raw.get("trigger_type") or "").strip().lower()
+        ordem_ag_bruto = raw.get("ordem_agendada")
+        ordem_agendada: dict[str, Any] = {}
+        if ordem_ag_bruto is not None:
+            if not isinstance(ordem_ag_bruto, Mapping):
+                erros.append("Campo 'ordem_agendada' deve ser um objeto JSON.")
+            else:
+                ordem_agendada = dict(ordem_ag_bruto)
 
         args_bruto = raw.get("args")
         args: list[str] = []
@@ -462,6 +530,13 @@ class Order:
             branch_pr=branch_pr,
             comando_servidor=comando_servidor,
             porta_servidor=porta_servidor,
+            parametros=parametros,
+            delay_s=delay_s,
+            interval_s=interval_s,
+            daily_time=daily_time,
+            schedule_id=schedule_id,
+            trigger_type=trigger_type,
+            ordem_agendada=ordem_agendada,
             _raw=raw,
         )
 

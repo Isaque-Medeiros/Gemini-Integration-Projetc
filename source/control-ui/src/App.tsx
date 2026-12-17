@@ -16,6 +16,15 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { SecurityPanelView } from './components/SecurityPanelView'
 import { TimelineView } from './components/TimelineView'
 import { TokenPairGate } from './components/TokenPairGate'
+import {
+  DEMO_MEDIA,
+  DEMO_MESSAGES,
+  DEMO_MODELS,
+  DEMO_SETTINGS,
+  DEMO_SHIELD,
+  DEMO_SKILLS,
+  DEMO_TASKS,
+} from './demoData'
 import type {
   BusEvent,
   ChatMessage,
@@ -48,11 +57,25 @@ export function App() {
     }
     return getSavedToken()
   })
-  const [authReady, setAuthReady] = useState(false)
+  const [demoMode, setDemoMode] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('demo') === '1'
+  })
+  const [authReady, setAuthReady] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('demo') === '1'
+  })
   const [authError, setAuthError] = useState('')
   const [connecting, setConnecting] = useState(false)
 
-  const [view, setView] = useState<ViewKey>('chat')
+  const [view, setView] = useState<ViewKey>(() => {
+    const params = new URLSearchParams(window.location.search)
+    const v = params.get('view')
+    if (v === 'chat' || v === 'live' || v === 'timeline' || v === 'media' || v === 'security') {
+      return v
+    }
+    return 'chat'
+  })
   const [wsConnected, setWsConnected] = useState(false)
 
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -120,7 +143,25 @@ export function App() {
     [loadAll],
   )
 
+  const enterDemoMode = useCallback(() => {
+    setDemoMode(true)
+    setAuthReady(true)
+    setWsConnected(true)
+    setMessages(DEMO_MESSAGES)
+    setTasks(DEMO_TASKS)
+    setMedia(DEMO_MEDIA)
+    setModels(DEMO_MODELS)
+    setSettings(DEMO_SETTINGS)
+    setSkills(DEMO_SKILLS)
+    setShield(DEMO_SHIELD)
+    setSelectedModel(DEMO_SETTINGS.default_model)
+  }, [])
+
   useEffect(() => {
+    if (demoMode) {
+      enterDemoMode()
+      return
+    }
     if (token) {
       void tryConnect(token)
     }
@@ -212,7 +253,7 @@ export function App() {
   )
 
   useEffect(() => {
-    if (!authReady || !token) return
+    if (!authReady || !token || demoMode) return
     let active = true
     let retryTimer: number | undefined
 
@@ -265,6 +306,31 @@ export function App() {
   )
 
   const handleSendChat = async (text: string) => {
+    if (demoMode) {
+      const userId = `demo-u-${Date.now()}`
+      const botId = `demo-a-${Date.now() + 1}`
+      setSendingChat(true)
+      setMessages((prev) => [
+        ...prev,
+        { id: userId, role: 'user', text, timestamp: new Date().toISOString() },
+      ])
+      window.setTimeout(() => {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: botId,
+            role: 'assistant',
+            text: `Simulação (Preview): recebi "${text}". Quando você rodar no seu Windows em casa, eu executo essa ordem de verdade no PC e anexo os prints aqui.`,
+            timestamp: new Date().toISOString(),
+            engine: 'Modo Preview Interativo',
+            modelo: selectedModel,
+            status: 'PREVIEW',
+          },
+        ])
+        setSendingChat(false)
+      }, 450)
+      return
+    }
     setSendingChat(true)
     try {
       await controlApi.sendChat(token, { message: text, modelo: selectedModel })
@@ -276,6 +342,7 @@ export function App() {
   }
 
   const handleConfirmOrder = async (order: Record<string, unknown>) => {
+    if (demoMode) return
     setSendingChat(true)
     try {
       await controlApi.sendChat(token, { pending_order: order, confirmar: true })
@@ -287,12 +354,35 @@ export function App() {
   }
 
   const handleCancelTask = async (taskId: string) => {
+    if (demoMode) return
     await controlApi.cancelTask(token, taskId)
     const res = await controlApi.listTasks(token)
     setTasks(res.tasks || [])
   }
 
   const handleUpdateSettings = async (patch: SettingsUpdatePayload) => {
+    if (demoMode) {
+      setSettings((prev) => {
+        const base = prev || DEMO_SETTINGS
+        const nextHost = patch.inbox_host ?? base.host
+        return {
+          ...base,
+          seguranca_restrita: patch.seguranca_restrita ?? base.seguranca_restrita,
+          modo_seguranca:
+            (patch.seguranca_restrita ?? base.seguranca_restrita) ? 'Restrito' : 'Autônomo',
+          token_economy_modo: patch.token_economy_modo ?? base.token_economy_modo,
+          host: nextHost,
+          has_gemini_key: patch.gemini_api_key ? true : base.has_gemini_key,
+          has_deepseek_key: patch.deepseek_api_key ? true : base.has_deepseek_key,
+          has_openai_key: patch.openai_api_key ? true : base.has_openai_key,
+          pairing_urls:
+            nextHost === '0.0.0.0'
+              ? DEMO_SETTINGS.pairing_urls
+              : [DEMO_SETTINGS.pairing_urls![1]],
+        }
+      })
+      return
+    }
     const updated = await controlApi.updateSettings(token, patch)
     setSettings(updated)
     if (updated.default_model) setSelectedModel(updated.default_model)
@@ -305,6 +395,10 @@ export function App() {
   }
 
   const handleUnlockShield = async (pin: string): Promise<string> => {
+    if (demoMode) {
+      setShield({ ativo: false, modo: 'liberado' })
+      return ''
+    }
     try {
       const res = await controlApi.unlockShield(token, pin)
       setShield(res.shield)
@@ -315,6 +409,10 @@ export function App() {
   }
 
   const handleLockShield = async (pin: string, motivo: string) => {
+    if (demoMode) {
+      setShield({ ativo: true, modo: 'bloqueado', motivo })
+      return
+    }
     const res = await controlApi.lockShield(token, pin, motivo)
     setShield(res.shield)
   }
@@ -323,6 +421,7 @@ export function App() {
     return (
       <TokenPairGate
         onConnect={tryConnect}
+        onEnterDemo={enterDemoMode}
         error={authError}
         connecting={connecting}
       />
@@ -445,6 +544,23 @@ export function App() {
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 overflow-y-auto">
           <div className="max-w-7xl mx-auto h-full">
+            {demoMode && (
+              <div className="mb-3 bg-[#EEF4FF] border border-[#DCE8FF] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0B1B33]">
+                <span>
+                  <strong className="text-[#0A5CFF]">Modo Preview Interativo:</strong> você está vendo a interface exata que abre no Windows e no celular.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoMode(false)
+                    setAuthReady(false)
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#DCE8FF] text-[#0A5CFF] font-semibold hover:bg-[#F8FAFF] cursor-pointer"
+                >
+                  Conectar a um PC real
+                </button>
+              </div>
+            )}
             {view === 'chat' && (
               <div className="space-y-3 h-[calc(100dvh-9.2rem)] lg:h-[calc(100vh-6.8rem)] min-h-[460px] flex flex-col">
                 {settings && settings.ai_configured === false && (
@@ -472,6 +588,7 @@ export function App() {
                     selectedModel={selectedModel}
                     availableModels={models?.available_choices || []}
                     sending={sendingChat}
+                    demoMode={demoMode}
                     onSelectModel={setSelectedModel}
                     onSendMessage={handleSendChat}
                     onConfirmOrder={handleConfirmOrder}
@@ -485,6 +602,7 @@ export function App() {
                     }}
                     onOpenLive={() => setView('live')}
                     onRefreshChat={async () => {
+                      if (demoMode) return
                       const refreshed = await controlApi.getChat(token)
                       setMessages(refreshed.messages || [])
                     }}
@@ -498,6 +616,7 @@ export function App() {
                 token={token}
                 shield={shield}
                 segurancaRestrita={Boolean(settings?.seguranca_restrita)}
+                demoMode={demoMode}
                 onMediaCreated={(item) => {
                   setMedia((prev) => [item, ...prev.filter((m) => m.name !== item.name)])
                 }}
@@ -525,6 +644,7 @@ export function App() {
                 selectedMedia={selectedMedia}
                 onSelectMedia={setSelectedMedia}
                 onRefresh={async () => {
+                  if (demoMode) return
                   const res = await controlApi.listMedia(token)
                   setMedia(res.media || [])
                 }}

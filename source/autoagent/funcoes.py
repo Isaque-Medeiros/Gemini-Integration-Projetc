@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .schemas import ACOES_CONTAS, ACOES_GUARDIAN, ACOES_MIDIA, TIPOS
+from .schemas import (
+    ACOES_AGENDAMENTO,
+    ACOES_CONTAS,
+    ACOES_GUARDIAN,
+    ACOES_MIDIA,
+    ACOES_PC_ASSISTANT,
+    TIPOS,
+)
 
 
 @dataclass(frozen=True)
@@ -31,11 +38,15 @@ class Funcao:
 ACOES_DESKTOP: tuple[str, ...] = (
     "click_text",       # clica num controle pelo nome (UIA, com fallback OCR)
     "click_xy",         # clica em coordenada
+    "double_click_xy",  # duplo clique em coordenada
+    "right_click_xy",   # clique direito em coordenada
+    "hover_xy",         # passa o mouse em coordenada
     "type",             # digita/cola num campo (acha pelo rótulo) e opcionalmente envia
     "hotkey",           # atalho (ctrl+s, alt+f4...)
     "press",            # uma tecla (enter, esc, tab...)
     "scroll",           # rolagem
     "drag",             # arrasta de x1,y1 para x2,y2
+    "draw_path",        # desenha sequência contínua de pontos
     "mover",            # move o mouse sem clicar
     "fullscreen",       # F11
     "navigate",         # abre URL no navegador em foco
@@ -47,6 +58,8 @@ ACOES_DESKTOP: tuple[str, ...] = (
     "wait",             # espera curta
     "ocr",              # lê o texto da tela (janela em foco)
     "screenshot",       # salva print e devolve o texto do OCR
+    "lock_workstation",   # ativa o bloqueio Screen Shield / Windows
+    "unlock_workstation", # desbloqueia o Screen Shield
     "objetivo_concluido",     # marca o objetivo do checklist como feito
     "done",             # encerra a tarefa com a resposta final
 )
@@ -115,6 +128,20 @@ FUNCOES: tuple[Funcao, ...] = (
         "hibrido",
         "Encadeia código + browser + WhatsApp numa ordem",
         ("instrucao_codigo", "instrucao_browser"),
+    ),
+    Funcao(
+        "pc_assistant",
+        "Arquivos, ZIP, PDF/DOCX/XLSX, clipboard, janelas Win32, mídia/volume, telemetria, tema, OCR e HTTP",
+        ("acao", "caminho", "parametros"),
+        ACOES_PC_ASSISTANT,
+        modelos="zero-token",
+    ),
+    Funcao(
+        "agendamento",
+        "Agenda lembretes e automações recorrentes (once, interval, daily)",
+        ("acao", "trigger_type", "delay_s", "interval_s", "daily_time", "ordem_agendada"),
+        ACOES_AGENDAMENTO,
+        modelos="zero-token",
     ),
 )
 

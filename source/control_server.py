@@ -56,7 +56,9 @@ from autoagent.security import is_within, safe_filename
 from autoagent.settings_store import set_secret
 from autoagent.settings_store import update_settings as persist_settings_store
 from autoagent.skill_memory import SkillMemory
+from autoagent.scheduler import SchedulerError, SchedulerService
 from autoagent.stream_server import ScreenStreamer, StreamError, negotiate_webrtc_offer
+from autoagent.tasks.pc_assistant import telemetria_sistema
 from autoagent.voice import VoiceError, VoiceService, validar_risco_voz
 
 log = get_logger("control_server")
@@ -224,6 +226,14 @@ def detectar_acao_destrutiva(order_data: Mapping[str, Any], user_text: str = "")
     if tipo == "system_guardian" and str(order_data.get("acao") or "").lower() in {"desinstalar", "fechar"}:
         return True, f"Ação do System Guardian ({order_data.get('acao')}) altera aplicativos/processos ativos."
 
+    if tipo == "pc_assistant":
+        acao_pc = str(order_data.get("acao") or "").lower()
+        params_pc = order_data.get("parametros") if isinstance(order_data.get("parametros"), Mapping) else {}
+        if acao_pc == "limpar_temporarios" and bool(params_pc.get("executar")):
+            return True, "Limpeza real de arquivos temporários removerá arquivos do disco."
+        if acao_pc == "controlar_janela" and str(params_pc.get("operacao") or "").lower() in {"close", "fechar"}:
+            return True, "Fechar janela ativa pode descartar trabalho não salvo."
+
     comandos: list[str] = []
     if order_data.get("comando"):
         comandos.append(str(order_data["comando"]))
@@ -259,11 +269,17 @@ Converta o pedido em português do usuário em UMA ordem JSON válida para execu
 Tipos suportados:
 - "browser": navegar em sites, preencher formulários web, pesquisas web, YouTube, Gmail. Requer "instrucao".
 - "desktop_jarvis": controlar apps nativos do Windows (Bloco de Notas, Paint, Calculadora, abrir/focar janelas, clicar/digitar na tela, Screen Shield). Requer "instrucao".
+- "pc_assistant": ações rápidas locais sem gastar tokens extras! Use "acao" e opcionalmente "caminho", "destino", "alvo", "parametros":
+  buscar_arquivos, organizar_pasta, renomear_em_lote, encontrar_duplicados, compactar_zip, extrair_zip, ler_documento, criar_documento, converter_documento, ler_clipboard, escrever_clipboard, copiar_arquivo_clipboard, controlar_janela, controlar_midia, alternar_tema, notificar_toast, telemetria_sistema, limpar_temporarios, processar_imagem, ocr_arquivo, buscar_url.
+- "agendamento": lembretes e tarefas agendadas (once, interval, daily). Use "acao": "criar"|"listar"|"remover"|"pausar"|"retomar", "trigger_type", "delay_s", "interval_s", "daily_time", "schedule_id", "ordem_agendada".
 - "codigo": criar/editar projetos de software, rodar testes ou publicar Git. Requer "instrucao" e opcionalmente "pasta_projeto", "publicar_git".
 - "system_shell": rodar comandos PowerShell/CMD diretos. Requer "comando" (e opcional "shell": "powershell"|"cmd").
 - "captura_midia": tirar print ou gravar vídeo da tela. Use "acao": "print"|"video"|"ambos", "duracao_s" (ex: 10), "janela".
 - "system_guardian": listar apps, processos, conexões, abrir/fechar app, Windows Defender. Requer "acao".
+- "gerenciar_contas_google": listar/abrir perfis Chrome, guardar/remover senha no keyring, 2FA. Requer "acao".
 - "whatsapp_direto": enviar mensagem no WhatsApp. Requer "destinatario" e "mensagem".
+- "docx_e_whatsapp": criar documento Word e enviar no WhatsApp. Requer "destinatario", "titulo_doc", "paragrafos".
+- "script_local": executar script existente na pasta scripts. Requer "alvo".
 - "hibrido": cria código e valida no browser. Requer "instrucao_codigo" e "instrucao_browser".
 
 Modelos válidos: "auto", "deepseek-api", "deepseek-reasoner", "deepseek-local", "gemma4-local", "gemini-flash", "gemini-pro", "vision-local", "vision-cloud".
@@ -282,6 +298,16 @@ Responda APENAS JSON válido no formato:
 
 def _novo_id(prefixo: str = "chat") -> str:
     return f"{prefixo}_{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(3)}"
+
+
+def _extrair_pasta_comum(baixo: str, original: str) -> str:
+    m_abs = re.search(r'([A-Za-z]:\\[^\s"\']+|/(?:home|tmp|Users)/[^\s"\']+)', original)
+    if m_abs:
+        return m_abs.group(1).strip().rstrip(".,;")
+    for alias in ("downloads", "download", "desktop", "área de trabalho", "area de trabalho", "documentos", "imagens", "videos", "vídeos", "musicas", "músicas"):
+        if re.search(rf"\b{re.escape(alias)}\b", baixo):
+            return "downloads" if alias.startswith("download") else ("desktop" if "trabalho" in alias else alias)
+    return "downloads"
 
 
 def _nlp_para_ordem_deterministica(
@@ -344,7 +370,225 @@ def _nlp_para_ordem_deterministica(
             f"Executar comando no {shell}: {cmd[:80]}",
         )
 
-    # 3) URL / Browser
+    # 3) Agendamentos & Lembretes
+    if re.search(r"\b(listar|ver|mostrar?)\s+(?:os\s+)?agendamentos?\b", baixo):
+        return (
+            {"id": oid, "tipo": "agendamento", "modelo": mod, "acao": "listar"},
+            "Listar agendamentos ativos do Climo.",
+        )
+
+    m_rem = re.search(
+        r"\b(?:me\s+)?(?:lembr[ae]r?|agend\w*|notifi\w*)\b.*?(?:daqui\s+a|em)\s+(\d{1,4})\s*(seg(?:undo)?s?|min(?:uto)?s?|horas?|h)\b",
+        baixo,
+    )
+    if m_rem:
+        qtd = int(m_rem.group(1))
+        unid = m_rem.group(2)
+        fator = 3600 if unid.startswith("h") else (60 if unid.startswith("m") else 1)
+        delay_s = max(5, qtd * fator)
+        return (
+            {
+                "id": oid,
+                "tipo": "agendamento",
+                "modelo": mod,
+                "acao": "criar",
+                "trigger_type": "once",
+                "delay_s": delay_s,
+                "instrucao": msg,
+                "mensagem": msg,
+            },
+            f"Agendar lembrete automático para daqui a {qtd} {unid}.",
+        )
+
+    # 4) PC Assistant: hardware/telemetria, clipboard, mídia, janelas, tema, arquivos, docs, OCR
+    if re.search(
+        r"\b(telemetria|uso\s+de\s+(?:cpu|ram|mem[óo]ria|disco)|espa[çc]o\s+(?:em\s+disco|livre)|"
+        r"quanto\s+tem\s+de\s+(?:disco|ram|mem[óo]ria|espa[çc]o)|bateria\s+do\s+pc|meu\s+ip\s+local|status\s+do\s+pc)\b",
+        baixo,
+    ):
+        return (
+            {"id": oid, "tipo": "pc_assistant", "modelo": mod, "acao": "telemetria_sistema"},
+            "Consultar telemetria de CPU, RAM, disco, bateria e rede.",
+        )
+
+    if re.search(r"\b(?:ler|ver|mostr\w*|o\s+que\s+(?:est[áa]|tem)\s+no)\s+(?:a\s+)?(?:clipboard|[áa]rea\s+de\s+transfer[êe]ncia)\b", baixo):
+        return (
+            {"id": oid, "tipo": "pc_assistant", "modelo": mod, "acao": "ler_clipboard"},
+            "Ler o texto atual da área de transferência.",
+        )
+
+    m_clip_w = re.search(
+        r"^(?:copi[ae]r?|coloque|salvar)\s+(?:o\s+texto\s+)?[\"']?(.+?)[\"']?\s+(?:para|na|no)\s+(?:a\s+)?(?:clipboard|[áa]rea\s+de\s+transfer[êe]ncia)\b",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_clip_w:
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "escrever_clipboard",
+                "mensagem": m_clip_w.group(1).strip(),
+            },
+            "Copiar texto para a área de transferência do Windows.",
+        )
+
+    if re.search(
+        r"\b(aument\w*\s+(?:o\s+)?volume|baix\w*\s+(?:o\s+)?volume|abaix\w*\s+(?:o\s+)?volume|"
+        r"subir\s+(?:o\s+)?volume|mut\w*\s*(?:o\s+som|volume|[áa]udio)?|silenci\w*|desmut\w*|"
+        r"paus\w*\s+(?:a\s+)?(?:m[úu]sica|v[íi]deo|m[íi]dia)|pr[óo]xima\s+(?:m[úu]sica|faixa)|m[úu]sica\s+anterior)\b",
+        baixo,
+    ):
+        cmd_m = "play_pause"
+        passos = 1
+        if "aument" in baixo or "subir" in baixo:
+            cmd_m, passos = "volume_up", 4
+        elif "baix" in baixo or "abaix" in baixo:
+            cmd_m, passos = "volume_down", 4
+        elif "mut" in baixo or "silenc" in baixo:
+            cmd_m = "mute"
+        elif "próxim" in baixo or "proxim" in baixo:
+            cmd_m = "next"
+        elif "anterior" in baixo:
+            cmd_m = "prev"
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "controlar_midia",
+                "parametros": {"comando_midia": cmd_m, "passos": passos},
+            },
+            f"Controlar mídia/áudio do Windows ({cmd_m}).",
+        )
+
+    if re.search(r"\b(encaix\w*|divid\w*|maximiz\w*|minimiz\w*)\s+(?:a\s+)?janela\b", baixo):
+        op_w = "maximize"
+        if "esquerd" in baixo:
+            op_w = "snap_left"
+        elif "direit" in baixo:
+            op_w = "snap_right"
+        elif "minimiz" in baixo:
+            op_w = "minimize"
+        elif "divid" in baixo:
+            op_w = "tile_pair"
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "controlar_janela",
+                "parametros": {"operacao": op_w},
+            },
+            f"Ajustar janela no Windows ({op_w}).",
+        )
+
+    if re.search(r"\b(modo\s+(?:escuro|claro)|tema\s+(?:escuro|claro)|dark\s+mode|light\s+mode)\b", baixo):
+        modo_t = "dark" if ("escuro" in baixo or "dark" in baixo) else ("light" if ("claro" in baixo or "light" in baixo) else "toggle")
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "alternar_tema",
+                "parametros": {"modo": modo_t},
+            },
+            f"Alternar tema do Windows para {modo_t}.",
+        )
+
+    if re.search(r"\b(organiz\w*|arrum\w*)\s+(?:a\s+pasta\s+|os\s+arquivos\s+(?:de|da|do|em)\s+)?(?:downloads?|desktop|[áa]rea\s+de\s+trabalho|documentos?|imagens?)\b", baixo):
+        pasta_org = _extrair_pasta_comum(baixo, msg)
+        simular = bool(re.search(r"\b(simul\w*|dry[- ]?run|sem\s+mover|pr[ée]via)\b", baixo))
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "organizar_pasta",
+                "caminho": pasta_org,
+                "dry_run": simular,
+            },
+            f"Organizar arquivos por categoria na pasta {pasta_org}.",
+        )
+
+    if re.search(r"\b(duplicad[oa]s?|arquivos?\s+repetidos?)\b", baixo):
+        pasta_dup = _extrair_pasta_comum(baixo, msg)
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "encontrar_duplicados",
+                "caminho": pasta_dup,
+            },
+            f"Procurar arquivos duplicados em {pasta_dup}.",
+        )
+
+    if re.search(r"\b(limp\w*|verificar)\s+(?:os\s+)?(?:arquivos\s+)?tempor[áa]rios?\b", baixo):
+        exec_real = bool(re.search(r"\b(apag\w*|exclu\w*|execut\w*)\b", baixo)) and "simular" not in baixo
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "limpar_temporarios",
+                "parametros": {"executar": exec_real, "dias": 3},
+            },
+            "Auditar/limpar arquivos temporários do usuário.",
+        )
+
+    m_ocr = re.search(
+        r"\b(?:ocr|extrair\s+texto|ler\s+texto)\s+(?:d[ao]\s+)?(?:imagem|print|arquivo)\s+[\"']?([^\s\"']+)[\"']?",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_ocr:
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "ocr_arquivo",
+                "caminho": m_ocr.group(1).strip(),
+            },
+            f"Executar OCR offline em {m_ocr.group(1).strip()}.",
+        )
+
+    m_doc = re.search(
+        r"\b(?:ler|extrair)\s+(?:o\s+)?(?:arquivo|documento|pdf|docx|xlsx|csv|txt)\s+[\"']?([^\s\"']+)[\"']?",
+        msg,
+        re.IGNORECASE,
+    )
+    if m_doc:
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "ler_documento",
+                "caminho": m_doc.group(1).strip(),
+            },
+            f"Extrair texto/conteúdo de {m_doc.group(1).strip()}.",
+        )
+
+    if re.search(r"\b(busc\w*|procur\w*|encontr\w*)\s+(?:todos?\s+os\s+)?arquivos?\b", baixo):
+        pasta_b = _extrair_pasta_comum(baixo, msg)
+        m_ext = re.search(r"\.([a-z0-9]{2,5})\b", baixo)
+        ext = f".{m_ext.group(1)}" if m_ext else ""
+        return (
+            {
+                "id": oid,
+                "tipo": "pc_assistant",
+                "modelo": mod,
+                "acao": "buscar_arquivos",
+                "caminho": pasta_b,
+                "parametros": {"extensao": ext},
+            },
+            f"Buscar arquivos em {pasta_b}" + (f" ({ext})" if ext else "") + ".",
+        )
+
+    # 5) URL / Browser
     if _RE_URL.search(msg) or re.search(
         r"\b(site|navegador|chrome|browser|pesquis\w*\s+no\s+google|youtube|gmail|github\.com)\b",
         baixo,
@@ -359,7 +603,7 @@ def _nlp_para_ordem_deterministica(
             "Executar navegação autônoma no Chrome (Browser v2).",
         )
 
-    # 4) Código / Desenvolvimento
+    # 6) Código / Desenvolvimento
     if re.search(
         r"\b(crie\s+(?:um\s+)?(?:projeto|app|site|script|api)|program\w*|c[óo]digo|"
         r"refator\w*|corrij\w*\s+(?:o\s+)?(?:bug|c[óo]digo)|rodar\s+testes|pytest|git\s+push)\b",
@@ -377,7 +621,7 @@ def _nlp_para_ordem_deterministica(
             "Acionar Coding Engine no workspace local.",
         )
 
-    # 5) System Guardian
+    # 7) System Guardian
     if re.search(r"\b(processos|apps\s+abertos|defender|antiv[íi]rus|conex[õo]es\s+de\s+rede|desinstal\w*)\b", baixo):
         if "processo" in baixo:
             acao_g = "processos"
@@ -397,7 +641,7 @@ def _nlp_para_ordem_deterministica(
             f"Consultar diagnóstico via System Guardian ({acao_g}).",
         )
 
-    # 6) WhatsApp direto
+    # 8) WhatsApp direto
     m_wpp = re.search(
         r"whatsapp\s+(?:para\s+)?([A-Za-z0-9À-ÿ _+-]{2,40})\s*[:,-]\s*(.+)$",
         msg,
@@ -415,7 +659,7 @@ def _nlp_para_ordem_deterministica(
             f"Enviar WhatsApp para {m_wpp.group(1).strip()}.",
         )
 
-    # 7) Padrão: Desktop Jarvis (controle nativo + Screen Shield + apps)
+    # 9) Padrão: Desktop Jarvis (controle nativo + Screen Shield + apps)
     payload: dict[str, Any] = {
         "id": oid,
         "tipo": "desktop_jarvis",
@@ -461,6 +705,11 @@ class ControlPlaneService:
         self._dispatch_queue: queue_lib.Queue[Path | None] = queue_lib.Queue()
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
+        self._scheduler_thread: threading.Thread | None = None
+        self.scheduler = SchedulerService(
+            config,
+            enqueue_callback=lambda payload, src: self.enqueue_order_dict(payload, source=src),
+        )
         self.bus.subscribe(self._on_bus_event_for_stream)
 
     def _on_bus_event_for_stream(self, ev: dict[str, Any]) -> None:
@@ -506,18 +755,33 @@ class ControlPlaneService:
                 finally:
                     self._dispatch_queue.task_done()
 
+        def _scheduler_loop() -> None:
+            while not self._stop_event.wait(2.0):
+                try:
+                    self.scheduler.due_tick()
+                except Exception:  # noqa: BLE001
+                    log.exception("Scheduler tick falhou")
+
         self._worker_thread = threading.Thread(
             target=_loop,
             name="climo-control-worker",
             daemon=True,
         )
         self._worker_thread.start()
+        self._scheduler_thread = threading.Thread(
+            target=_scheduler_loop,
+            name="climo-scheduler",
+            daemon=True,
+        )
+        self._scheduler_thread.start()
 
     def stop_worker(self) -> None:
         self._stop_event.set()
         self._dispatch_queue.put(None)
         if self._worker_thread is not None and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=3)
+        if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
+            self._scheduler_thread.join(timeout=2)
         self.bus.unsubscribe(self._on_bus_event_for_stream)
         self.streamer.close()
 
@@ -1293,6 +1557,48 @@ class ControlPlaneService:
         except VoiceError as exc:
             return 400, {"ok": False, "erro": str(exc)}
 
+    # -- Telemetria & Agendamentos -----------------------------------------
+
+    def system_telemetry(self) -> dict[str, Any]:
+        return telemetria_sistema()
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        return self.scheduler.list_schedules()
+
+    def create_schedule(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        ordem_ag = payload.get("ordem_agendada") or payload.get("order") or {}
+        try:
+            criado = self.scheduler.create_schedule(
+                nome=str(payload.get("nome") or ""),
+                trigger_type=str(payload.get("trigger_type") or "once"),
+                delay_s=int(payload.get("delay_s") or 0),
+                interval_s=int(payload.get("interval_s") or 0),
+                daily_time=str(payload.get("daily_time") or ""),
+                run_at_iso=str(payload.get("run_at_iso") or ""),
+                order_payload=ordem_ag if isinstance(ordem_ag, Mapping) else {},
+                enabled=bool(payload.get("enabled", True)),
+            )
+            return 200, {"ok": True, "schedule": criado}
+        except (SchedulerError, ValueError, TypeError) as exc:
+            return 400, {"ok": False, "erro": str(exc)}
+
+    def delete_schedule(self, schedule_id: str) -> tuple[int, dict[str, Any]]:
+        ok = self.scheduler.delete_schedule(schedule_id)
+        if not ok:
+            return 404, {"ok": False, "erro": "Agendamento não encontrado."}
+        return 200, {"ok": True, "id": schedule_id}
+
+    def toggle_schedule(self, schedule_id: str, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        enabled_val = payload.get("enabled")
+        enabled_opt = None if enabled_val is None else bool(enabled_val)
+        try:
+            atualizado = self.scheduler.toggle_schedule(schedule_id, enabled=enabled_opt)
+        except SchedulerError as exc:
+            return 400, {"ok": False, "erro": str(exc)}
+        if atualizado is None:
+            return 404, {"ok": False, "erro": "Agendamento não encontrado."}
+        return 200, {"ok": True, "schedule": atualizado}
+
 
 # --------------------------------------------------------------------------- #
 # Aplicação FastAPI (runtime principal)
@@ -1601,6 +1907,43 @@ def create_app(
         if not isinstance(body, dict):
             return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
         code, data = svc.voice_tts(body)
+        return JSONResponse(status_code=code, content=data)
+
+    # -- Telemetria & Agendamentos -----------------------------------------
+
+    @app.get("/api/telemetry", dependencies=[Depends(require_auth)])
+    async def api_telemetry():
+        return svc.system_telemetry()
+
+    @app.get("/api/schedules", dependencies=[Depends(require_auth)])
+    async def api_list_schedules():
+        return {"schedules": svc.list_schedules()}
+
+    @app.post("/api/schedules", dependencies=[Depends(require_auth)])
+    async def api_create_schedule(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        code, data = svc.create_schedule(body)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/schedules/{schedule_id}/toggle", dependencies=[Depends(require_auth)])
+    async def api_toggle_schedule(schedule_id: str, request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.toggle_schedule(schedule_id, body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    @app.delete("/api/schedules/{schedule_id}", dependencies=[Depends(require_auth)])
+    async def api_delete_schedule(schedule_id: str):
+        code, data = svc.delete_schedule(schedule_id)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/schedules/{schedule_id}/delete", dependencies=[Depends(require_auth)])
+    async def api_delete_schedule_post(schedule_id: str):
+        code, data = svc.delete_schedule(schedule_id)
         return JSONResponse(status_code=code, content=data)
 
     # -- WebSocket /ws/events -----------------------------------------------
@@ -2118,6 +2461,12 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if path == "/api/voice/status":
                 self._send_json(200, self.service.voice_status())
                 return
+            if path == "/api/telemetry":
+                self._send_json(200, self.service.system_telemetry())
+                return
+            if path == "/api/schedules":
+                self._send_json(200, {"schedules": self.service.list_schedules()})
+                return
             self._send_json(404, {"erro": "Rota não encontrada."})
             return
 
@@ -2302,6 +2651,45 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self._send_json(code, data)
             return
 
+        if path == "/api/schedules":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            code, data = self.service.create_schedule(payload)
+            self._send_json(code, data)
+            return
+
+        if path.startswith("/api/schedules/") and path.endswith("/toggle"):
+            sid = urllib.parse.unquote(path[len("/api/schedules/") : -len("/toggle")]).strip("/")
+            payload = {}
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.toggle_schedule(sid, payload)
+            self._send_json(code, data)
+            return
+
+        if path.startswith("/api/schedules/") and path.endswith("/delete"):
+            sid = urllib.parse.unquote(path[len("/api/schedules/") : -len("/delete")]).strip("/")
+            code, data = self.service.delete_schedule(sid)
+            self._send_json(code, data)
+            return
+
+        self._send_json(404, {"erro": "Rota não encontrada."})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if not self._auth_or_401():
+            return
+        if path.startswith("/api/schedules/"):
+            sid = urllib.parse.unquote(path[len("/api/schedules/") :]).strip("/")
+            code, data = self.service.delete_schedule(sid)
+            self._send_json(code, data)
+            return
         self._send_json(404, {"erro": "Rota não encontrada."})
 
 

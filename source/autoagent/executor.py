@@ -454,6 +454,16 @@ class Executor:
             restante = max(1, int(prazo - time.monotonic())) if prazo else None
             return executar_system_guardian(ordem, cfg, timeout_s=restante)
 
+        if tipo == "pc_assistant":
+            from .tasks.pc_assistant import executar_pc_assistant
+
+            return executar_pc_assistant(ordem, cfg)
+
+        if tipo == "agendamento":
+            from .scheduler import executar_agendamento
+
+            return executar_agendamento(ordem, cfg)
+
         if tipo == "script_local":
             # Valida cedo, antes de qualquer efeito colateral
             validate_script_args(ordem.args)

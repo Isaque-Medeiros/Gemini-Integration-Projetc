@@ -73,8 +73,8 @@ Name: "{autodesktop}\Climo"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; I
 Name: "{userstartup}\Climo"; Filename: "{app}\{#AppExe}"; Parameters: "/silent"; WorkingDir: "{app}"; IconFilename: "{app}\installer\Climo.ico"; IconIndex: 0; Tasks: startupicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Abrir o Climo agora"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\.env"; Description: "Editar a configuracao (.env)"; Flags: postinstall shellexec skipifsilent unchecked
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\installer\AutoAgent-Setup.ps1"" -Destino ""{app}"""; Description: "Configurar IA e abrir Central do Climo"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Iniciar o Climo em segundo plano"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent unchecked
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\Desinstalar.ps1"" -Destino ""{app}"" -SemAtalhos -SemRegistro"; Flags: runhidden; RunOnceId: "ParaAutoAgent"

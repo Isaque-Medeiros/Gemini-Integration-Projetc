@@ -81,6 +81,7 @@ export function saveToken(token: string): void {
 
 export function mediaUrlWithToken(url: string, token: string): string {
   if (!url) return ''
+  if (url.startsWith('./') || url.startsWith('../')) return url
   const base = getSavedServerUrl()
   const full = url.startsWith('http://') || url.startsWith('https://') ? url : `${base}${url}`
   if (!token) return full

@@ -221,6 +221,7 @@ def migrate_env_to_settings_and_keyring(
     *,
     keyring_backend: KeyringBackend | None = None,
     scrub_env_secrets: bool = True,
+    overwrite_existing: bool = False,
 ) -> dict[str, Any]:
     """Migra ``.env`` legado para ``settings.json`` + ``keyring`` removendo segredos em texto.
 
@@ -252,7 +253,7 @@ def migrate_env_to_settings_and_keyring(
                 secrets_pendentes.append(env_key)
         elif env_key in SETTING_ENV_MAP:
             json_key = SETTING_ENV_MAP[env_key]
-            if json_key not in atuais:
+            if overwrite_existing or json_key not in atuais:
                 atuais[json_key] = raw_val
                 settings_migrados += 1
 

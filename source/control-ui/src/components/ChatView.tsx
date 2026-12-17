@@ -66,13 +66,15 @@ interface ChatViewProps {
   onOpenMedia: (item: MediaArtifact) => void
   onOpenLive: () => void
   onRefreshChat?: () => Promise<void>
+  demoMode?: boolean
 }
 
 const SUGGESTIONS = [
-  'Abra o Paint e desenhe um cachorrinho simples',
+  'Mostre quanto tem de espaço em disco, RAM, CPU e bateria do PC',
+  'Organize a pasta Downloads por categorias (simulação)',
   'Tire um print da tela atual e me mostre aqui',
-  'Execute no PowerShell: Get-Date',
-  'Mostre os processos que estão consumindo mais memória',
+  'Me lembre daqui a 15 minutos de revisar os e-mails',
+  'Abra o Paint e desenhe um cachorrinho simples',
 ]
 
 function routeBadgeLabel(modelo: string | undefined): string {
@@ -98,6 +100,7 @@ export function ChatView({
   onOpenMedia,
   onOpenLive,
   onRefreshChat,
+  demoMode = false,
 }: ChatViewProps) {
   const [input, setInput] = useState('')
   const [dismissedConfirms, setDismissedConfirms] = useState<Record<string, boolean>>({})
@@ -135,7 +138,7 @@ export function ChatView({
 
   // Mini stream WebSocket quando "Espiar Tela" estiver aberto no chat
   useEffect(() => {
-    if (!showLivePeek || !token) {
+    if (!showLivePeek || !token || demoMode) {
       setLivePeekConnected(false)
       return
     }
@@ -243,6 +246,10 @@ export function ChatView({
 
   const handleQuickSnapshot = async () => {
     if (capturingPrint) return
+    if (demoMode) {
+      setQuickCaptureNotice('No seu Windows em casa, este botão tira um print instantâneo e salva na galeria.')
+      return
+    }
     setCapturingPrint(true)
     setQuickCaptureNotice('')
     try {
@@ -265,6 +272,10 @@ export function ChatView({
 
   const handleQuickClip = async () => {
     if (recordingClip) return
+    if (demoMode) {
+      setQuickCaptureNotice('No seu Windows em casa, este botão grava um clipe MP4 de 5s da tela atual.')
+      return
+    }
     setRecordingClip(true)
     setQuickCaptureNotice('')
     try {

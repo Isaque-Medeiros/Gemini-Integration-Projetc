@@ -1,7 +1,39 @@
-/* Custom redirect for GitHub Pages to ensure /mobile/ subfolder resolves correctly */
-(function() {
-  var path = window.location.pathname;
-  if (path.endsWith('/mobile') || path.endsWith('/mobile/')) {
-    // handled by subfolder
-  }
-})();
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Climo — Página não encontrada</title>
+  <meta name="theme-color" content="#0a5cff">
+  <script>
+    (function () {
+      var p = window.location.pathname || '';
+      if (p.indexOf('/mobile') !== -1 && !p.endsWith('/mobile/')) {
+        var base = p.replace(/\/mobile.*$/, '/mobile/');
+        window.location.replace(base + window.location.search + window.location.hash);
+      }
+    })();
+  </script>
+  <style>
+    body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f7fc;color:#0b1b33;padding:24px}
+    main{max-width:460px;background:#fff;border:1px solid #d3dded;border-radius:18px;padding:28px;text-align:center}
+    h1{margin:0 0 8px;font-size:1.35rem}
+    p{color:#5a6b85;font-size:.95rem;line-height:1.5;margin:0 0 20px}
+    .actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+    a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 16px;border-radius:10px;text-decoration:none;font-weight:700;font-size:.9rem}
+    .p{background:#0a5cff;color:#fff}
+    .s{background:#eef4ff;color:#0a5cff;border:1px solid #dce8ff}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Climo — Acesso rápido</h1>
+    <p>Escolha para onde deseja ir na Central Web ou no site oficial do Climo:</p>
+    <div class="actions">
+      <a class="p" href="./">Página inicial</a>
+      <a class="s" href="./preview/">Preview Interativo</a>
+      <a class="s" href="./mobile/">App Mobile</a>
+    </div>
+  </main>
+</body>
+</html>
