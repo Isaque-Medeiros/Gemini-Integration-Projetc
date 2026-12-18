@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import os
 import secrets
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -305,23 +307,59 @@ def _is_server_alive(port: int) -> bool:
         return False
 
 
-def open_control_window(url: str) -> bool:
-    """Abre a Central de Controle Web em WebView2 nativa ou fallback navegador."""
+def _open_url_in_browser(url: str) -> bool:
+    """Abre a URL no navegador padrão com fallback ``os.startfile`` no Windows."""
     try:
-        import webview  # type: ignore[import-not-found]
+        if webbrowser.open(url):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    if sys.platform == "win32" and hasattr(os, "startfile"):
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
 
-        webview.create_window(
-            f"Climo — Central de Controle v{__version__}",
-            url,
-            width=1280,
-            height=840,
-            min_size=(960, 640),
-        )
-        webview.start()
-        return True
-    except Exception:
-        webbrowser.open(url)
-        return False
+
+def _wait_local_health(url: str, timeout_s: float = 3.0) -> None:
+    import urllib.parse
+
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port or 8787
+        if parsed.hostname not in {"127.0.0.1", "localhost"}:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _is_server_alive(port):
+            return
+        time.sleep(0.15)
+
+
+def open_control_window(url: str) -> bool:
+    """Abre a Central de Controle Web em WebView2 nativa (thread principal) ou navegador."""
+    _wait_local_health(url)
+    if threading.current_thread() is threading.main_thread():
+        try:
+            import webview  # type: ignore[import-not-found]
+
+            webview.create_window(
+                f"Climo — Central de Controle v{__version__}",
+                url,
+                width=1280,
+                height=840,
+                min_size=(960, 640),
+            )
+            webview.start()
+            return True
+        except Exception:  # noqa: BLE001
+            pass
+    _open_url_in_browser(url)
+    return False
 
 
 def show_desktop_hub_window(
@@ -512,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     # Se a Central Web já estiver rodando nesta porta, apenas abre no navegador e sai limpo.
     if not args.headless and _is_server_alive(preferred_port):
         existing_url = f"http://127.0.0.1:{preferred_port}/?token={token}"
-        webbrowser.open(existing_url)
+        _open_url_in_browser(existing_url)
         return 0
 
     port = args.port if args.port > 0 else _find_free_port(preferred_port)
@@ -551,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    tray_started = False
+    tray_completed = False
     try:
         import pystray  # type: ignore[import-not-found]
 
@@ -570,14 +608,14 @@ def main(argv: list[str] | None = None) -> int:
             _copiar_texto_clipboard(phone_url)
 
         def _show_models(_icon, _item):
-            webbrowser.open(control_url)
+            _open_url_in_browser(control_url)
 
         def _quit(icon, _item):
             icon.stop()
             _shutdown()
 
         menu = pystray.Menu(
-            pystray.MenuItem("Abrir Central de Controle", lambda _i, _m: webbrowser.open(control_url), default=True),
+            pystray.MenuItem("Abrir Central de Controle", lambda _i, _m: _open_url_in_browser(control_url), default=True),
             pystray.MenuItem("Copiar link para celular", _copy_phone_link),
             pystray.MenuItem(
                 lambda _item: "Retomar Agente" if paused_state["paused"] else "Pausar Agente (Parar Tudo)",
@@ -587,13 +625,16 @@ def main(argv: list[str] | None = None) -> int:
             pystray.MenuItem("Sair do Climo", _quit),
         )
         tray = pystray.Icon("climo", icon_img, f"Climo v{__version__}", menu)
-        tray_started = True
 
         if not args.headless:
             threading.Thread(target=open_control_window, args=(control_url,), daemon=True).start()
         tray.run()
-    except Exception:
-        if not tray_started:
+        tray_completed = True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Bandeja do sistema indisponível (%s); usando janela de fallback.", exc)
+
+    try:
+        if not tray_completed and not stopped["flag"]:
             if not args.headless:
                 used_webview = open_control_window(control_url)
                 if not used_webview:
@@ -616,5 +657,52 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _report_fatal_error(exc: BaseException, *, headless: bool = False) -> None:
+    """Registra traceback em logs/boot.log e exibe alerta no Windows para evitar falha silenciosa."""
+    detalhe = traceback.format_exc()
+    candidatos_log: list[Path] = []
+    explicit_data = (os.getenv("CLIMO_DATA_DIR") or os.getenv("CLIMO_HOME") or "").strip()
+    if explicit_data:
+        candidatos_log.append(Path(explicit_data).expanduser() / "logs" / "boot.log")
+    local_app = (os.getenv("LOCALAPPDATA") or "").strip()
+    if local_app:
+        candidatos_log.append(Path(local_app) / "Climo" / "logs" / "boot.log")
+    candidatos_log.append(Path(__file__).resolve().parent / "logs" / "boot.log")
+    log_path_usado: Path | None = None
+    for cand in candidatos_log:
+        try:
+            cand.parent.mkdir(parents=True, exist_ok=True)
+            with cand.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] ERRO FATAL desktop_app:\n{detalhe}\n")
+            log_path_usado = cand
+            break
+        except OSError:
+            continue
+
+    try:
+        sys.stderr.write(detalhe + "\n")
+    except Exception:
+        pass
+
+    if not headless and sys.platform == "win32" and hasattr(ctypes, "windll"):
+        try:
+            onde = f"\n\nLog salvo em:\n{log_path_usado}" if log_path_usado else ""
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"Não foi possível iniciar o Climo:\n\n{exc}{onde}",
+                f"Climo v{__version__} — Erro ao iniciar",
+                0x10 | 0x40000,
+            )
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    _headless_flag = "--headless" in sys.argv[1:]
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _report_fatal_error(exc, headless=_headless_flag)
+        sys.exit(1)

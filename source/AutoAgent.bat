@@ -7,7 +7,7 @@ cd /d "%~dp0"
 set "RAIZ=%~dp0"
 set "PY=%RAIZ%venv\Scripts\python.exe"
 set "PYW=%RAIZ%venv\Scripts\pythonw.exe"
-set "READY=%RAIZ%venv\.climo-ready"
+set "READY=%RAIZ%venv\.climo-ready-3.3.0"
 set "LOG=%RAIZ%logs\boot.log"
 set "SILENCIOSO="
 set "APP_ARGS="
@@ -18,7 +18,10 @@ if /i "%~1"=="/silent" (
 
 if not exist "%RAIZ%logs" mkdir "%RAIZ%logs" >nul 2>&1
 
-if exist "%READY%" if exist "%PY%" goto :ambiente_ok
+if exist "%READY%" if exist "%PY%" (
+    "%PY%" -c "import PIL, pystray, dotenv, requests, psutil" >nul 2>&1
+    if not errorlevel 1 goto :ambiente_ok
+)
 
 echo.
 echo   ============================================================
@@ -33,6 +36,18 @@ if not errorlevel 1 set "PYTHON_CMD=python"
 if not defined PYTHON_CMD (
     py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
     if not errorlevel 1 set "PYTHON_CMD=py -3"
+)
+if not defined PYTHON_CMD (
+    for %%V in (313 312 311 314) do (
+        if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" (
+            "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+            if not errorlevel 1 if not defined PYTHON_CMD set "PYTHON_CMD="%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe""
+        )
+        if exist "%ProgramFiles%\Python%%V\python.exe" (
+            "%ProgramFiles%\Python%%V\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+            if not errorlevel 1 if not defined PYTHON_CMD set "PYTHON_CMD="%ProgramFiles%\Python%%V\python.exe""
+        )
+    )
 )
 if not defined PYTHON_CMD (
     echo   [ERRO] Python 3.11+ nao encontrado no PATH.
@@ -74,10 +89,19 @@ echo [%date% %time%] Ambiente preparado com sucesso>> "%LOG%"
 :ambiente_ok
 if not exist "%RAIZ%.env" if exist "%RAIZ%.env.example" copy /y "%RAIZ%.env.example" "%RAIZ%.env" >nul 2>&1
 
-set "RUNNER=%PYW%"
-if not exist "%RUNNER%" set "RUNNER=%PY%"
-
 if exist "%RAIZ%desktop_app.py" (
+    "%PY%" -c "import desktop_app" >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo   [ERRO] Falha ao validar desktop_app.py. Veja logs\boot.log
+        echo [%date% %time%] ERRO: import desktop_app falhou>> "%LOG%"
+        if not defined SILENCIOSO (
+            type "%LOG%"
+            pause
+        )
+        exit /b 1
+    )
+    set "RUNNER=%PYW%"
+    if not exist "%RUNNER%" set "RUNNER=%PY%"
     echo [%date% %time%] Iniciando desktop_app.py %APP_ARGS%>> "%LOG%"
     start "Climo" "%RUNNER%" "%RAIZ%desktop_app.py" %APP_ARGS%
     exit /b 0
