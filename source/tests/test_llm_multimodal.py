@@ -10,7 +10,6 @@ from autoagent.llm import (
     LLMClient,
     converter_para_gemini,
     converter_para_openai,
-    degradar_mensagens_para_texto,
 )
 from autoagent.schemas import Order
 from autoagent.token_optimizer import obter_telemetria, zerar_telemetria

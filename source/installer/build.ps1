@@ -76,6 +76,32 @@ if (Test-Path $uiDist) {
 Get-ChildItem -Path $dist -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
+# --- launcher GUI Climo.exe (sem janela preta CMD) --------------------------
+$launcherCs = Join-Path $PSScriptRoot "ClimoLauncher.cs"
+$cscExe = @(
+    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $cscExe) {
+    $cmdCsc = Get-Command csc.exe -ErrorAction SilentlyContinue
+    if ($cmdCsc) { $cscExe = $cmdCsc.Source }
+}
+if ($cscExe -and (Test-Path $launcherCs)) {
+    $climoExeOut = Join-Path $dist "Climo.exe"
+    $cscArgs = @("/nologo", "/target:winexe", "/optimize+", "/out:$climoExeOut", "/r:System.Windows.Forms.dll")
+    $icoPath = Join-Path $PSScriptRoot "Climo.ico"
+    if (Test-Path $icoPath) { $cscArgs += "/win32icon:$icoPath" }
+    $manifestPath = Join-Path $PSScriptRoot "launcher.manifest"
+    if (Test-Path $manifestPath) { $cscArgs += "/win32manifest:$manifestPath" }
+    $cscArgs += $launcherCs
+    & $cscExe @cscArgs | Out-Null
+    if ((Test-Path $climoExeOut) -and ($LASTEXITCODE -eq 0)) {
+        Escrever "launcher GUI gerado: $climoExeOut"
+    } else {
+        Write-Host "  [aviso] nao foi possivel compilar Climo.exe" -ForegroundColor Yellow
+    }
+}
+
 $totalMb = [math]::Round(((Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Escrever "pacote montado: $dist ($totalMb MB)"
 

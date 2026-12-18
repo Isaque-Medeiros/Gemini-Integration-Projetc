@@ -30,10 +30,11 @@ import threading
 import time
 import urllib.parse
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from autoagent import __version__
 from autoagent.config import Config, get_config
@@ -45,6 +46,7 @@ from autoagent.events import (
 from autoagent.llm import LLMClient, LLMError
 from autoagent.logging_setup import get_logger, setup_logging
 from autoagent.queue import QueueProcessor
+from autoagent.scheduler import SchedulerError, SchedulerService
 from autoagent.schemas import MODELOS, Order, OrderValidationError
 from autoagent.screen_shield import (
     ScreenShieldError,
@@ -56,7 +58,6 @@ from autoagent.security import is_within, safe_filename
 from autoagent.settings_store import set_secret
 from autoagent.settings_store import update_settings as persist_settings_store
 from autoagent.skill_memory import SkillMemory
-from autoagent.scheduler import SchedulerError, SchedulerService
 from autoagent.stream_server import ScreenStreamer, StreamError, negotiate_webrtc_offer
 from autoagent.tasks.pc_assistant import telemetria_sistema
 from autoagent.voice import VoiceError, VoiceService, validar_risco_voz
@@ -1264,7 +1265,7 @@ class ControlPlaneService:
                     pat = re.compile(rf"(?m)^{re.escape(k)}=.*$")
                     linha = f"{k}={v}"
                     if pat.search(conteudo):
-                        conteudo = pat.sub(lambda _m, l=linha: l, conteudo)
+                        conteudo = pat.sub(lambda _m, nova_linha=linha: nova_linha, conteudo)
                     else:
                         conteudo = conteudo.rstrip() + f"\n{linha}\n"
                 env_path.write_text(conteudo, encoding="utf-8")
@@ -1978,7 +1979,7 @@ def create_app(
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=25.0)
                     await websocket.send_json(ev)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await websocket.send_json({"type": "ping", "ts": time.time()})
         except WebSocketDisconnect:
             pass

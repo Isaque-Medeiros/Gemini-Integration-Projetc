@@ -21,10 +21,11 @@ import hmac
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 # --------------------------------------------------------------------------- #
 # Constantes do protocolo
@@ -193,7 +194,7 @@ class Order:
     # -- construção ---------------------------------------------------------
 
     @classmethod
-    def parse(cls, data: Any) -> "Order":
+    def parse(cls, data: Any) -> Order:
         """Valida o dicionário e devolve a ordem ou levanta ``OrderValidationError``."""
         erros: list[str] = []
 

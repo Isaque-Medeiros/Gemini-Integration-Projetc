@@ -21,9 +21,10 @@ import io
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .config import Config
 from .logging_setup import get_logger
@@ -88,8 +89,8 @@ _REGRAS_RISCO: list[tuple[str, str, re.Pattern[str]]] = [
         "high",
         "Operação de compra, pagamento ou transação financeira detectada.",
         re.compile(
-            r"\b(compr\w*|pag\w*|finaliz\w*\s+(?:a\s+)?compra|faz\w*\s+(?:um\s+)?pix|"
-            r"transfer\w*\s+(?:dinheiro|valor|pix)|cart[ãa]o\s+de\s+cr[ée]dito|checkout)\b",
+            r"\b(compr\w*|pag\w*|finaliz\w*\s+(?:a\s+)?compra|(?:faz|fa[çc])\w*\s+(?:um\s+)?pix|"
+            r"transfer\w*\s+(?:dinheiro|valor|pix)|cart[ãa]o\s+de\s+cr[ée]dito|checkout|\bpix\b)\b",
             re.IGNORECASE,
         ),
     ),

@@ -199,7 +199,7 @@ def test_google_chat_upload_aguarda_preview_e_confirma_no_thread(tmp_path, monke
     monkeypatch.setenv("SEGURANCA_RESTRITA", "true")
     try:
         GoogleChatAdapter.enviar_mensagem_e_anexo(page, "Ana", mensagem="Oi", anexo="/etc/passwd", config=cfg)
-        assert False, "Deveria bloquear caminho fora de allowed_roots"
+        raise AssertionError("Deveria bloquear caminho fora de allowed_roots")
     except PermissionError:
         pass
 

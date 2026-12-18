@@ -5,11 +5,10 @@ import socket
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
-from autoagent.settings_store import accept_onboarding_consent, load_settings
 import desktop_app
+from autoagent.settings_store import accept_onboarding_consent, load_settings
 
 
 def _free_port() -> int:
@@ -24,10 +23,14 @@ def test_desktop_app_migrates_env_without_name_error_and_serves_health(monkeypat
     install_dir.mkdir(parents=True)
     data_dir.mkdir(parents=True)
 
-    (install_dir / ".env").write_text(
+    accept_onboarding_consent(data_dir)
+    env_path = install_dir / ".env"
+    env_path.write_text(
         "DEFAULT_MODEL=gemini-flash\nINBOX_ENABLED=true\nINBOX_HOST=127.0.0.1\n",
         encoding="utf-8",
     )
+    future = time.time() + 2.0
+    os.utime(env_path, (future, future))
 
     monkeypatch.setenv("CLIMO_INSTALL_DIR", str(install_dir))
     monkeypatch.setenv("CLIMO_DATA_DIR", str(data_dir))
@@ -35,11 +38,11 @@ def test_desktop_app_migrates_env_without_name_error_and_serves_health(monkeypat
     monkeypatch.delenv("INBOX_TOKEN", raising=False)
     monkeypatch.setitem(sys.modules, "pystray", None)
 
-    accept_onboarding_consent(data_dir)
     port = _free_port()
 
     orig_is_alive = desktop_app._is_server_alive
     errors: list[BaseException] = []
+    ready_ev = threading.Event()
 
     def _run_headless():
         try:
@@ -50,32 +53,80 @@ def test_desktop_app_migrates_env_without_name_error_and_serves_health(monkeypat
     # Rodar com fallback sem pystray não deve falhar por NameError ('os')
     # e deve responder /health antes de encerrarmos a thread de teste.
     old_sleep = time.sleep
-    ticks = {"count": 0}
+    t_holder: list[threading.Thread] = []
 
     def _limited_sleep(sec: float):
-        ticks["count"] += 1
-        if ticks["count"] > 6:
+        if t_holder and threading.current_thread() is t_holder[0] and ready_ev.is_set():
             raise KeyboardInterrupt()
-        old_sleep(min(sec, 0.1))
+        old_sleep(min(sec, 0.05))
 
     monkeypatch.setattr(time, "sleep", _limited_sleep)
 
     t = threading.Thread(target=_run_headless, daemon=True)
+    t_holder.append(t)
     t.start()
 
     alive = False
-    for _ in range(30):
+    for _ in range(60):
         if orig_is_alive(port):
             alive = True
+            ready_ev.set()
             break
         old_sleep(0.1)
 
+    ready_ev.set()
     t.join(timeout=3.0)
 
     assert not errors, f"desktop_app.main falhou: {errors!r}"
     assert alive is True
     saved = load_settings(data_dir)
     assert saved.get("default_model") == "gemini-flash"
+
+
+def test_desktop_app_opens_gui_on_main_thread_with_detached_tray(monkeypatch, tmp_path: Path):
+    install_dir = tmp_path / "install"
+    data_dir = tmp_path / "data"
+    install_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+
+    monkeypatch.setenv("CLIMO_INSTALL_DIR", str(install_dir))
+    monkeypatch.setenv("CLIMO_DATA_DIR", str(data_dir))
+    accept_onboarding_consent(data_dir)
+    port = _free_port()
+
+    calls: list[str] = []
+
+    class _FakeIcon:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run_detached(self):
+            calls.append("tray_detached")
+
+        def stop(self):
+            calls.append("tray_stop")
+
+        def update_menu(self):
+            pass
+
+    class _FakePystray:
+        Icon = _FakeIcon
+        Menu = staticmethod(lambda *items: items)
+        MenuItem = staticmethod(lambda *args, **kwargs: (args, kwargs))
+
+    monkeypatch.setitem(sys.modules, "pystray", _FakePystray())
+
+    def _fake_open_control(url: str) -> bool:
+        assert threading.current_thread() is threading.main_thread()
+        assert f":{port}/" in url
+        calls.append("gui_main_thread")
+        return True
+
+    monkeypatch.setattr(desktop_app, "open_control_window", _fake_open_control)
+
+    rc = desktop_app.main(["--skip-onboarding", "--port", str(port)])
+    assert rc == 0
+    assert calls == ["tray_detached", "gui_main_thread", "tray_stop"]
 
 
 def test_report_fatal_error_writes_boot_log(monkeypatch, tmp_path: Path):

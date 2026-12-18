@@ -198,6 +198,7 @@ def show_onboarding_if_needed(cfg: Config, *, force: bool = False) -> bool:
         ).pack(side="right")
 
         root.protocol("WM_DELETE_WINDOW", _decline)
+        root.after(50, lambda: (root.lift(), root.focus_force()))
         root.mainloop()
         accepted = bool(result["ok"])
     except Exception:
@@ -270,7 +271,8 @@ class GlobalFailsafeListener:
                 if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                     if msg.message == 0x0312 and msg.wParam == self.HOTKEY_ID:  # WM_HOTKEY
                         self.trigger_kill_switch()
-                time.sleep(0.08)
+                if self._stop.wait(0.08):
+                    break
             user32.UnregisterHotKey(None, self.HOTKEY_ID)
         except Exception as exc:  # noqa: BLE001
             log.debug("Listener failsafe encerrado: %s", exc)
@@ -510,7 +512,18 @@ def show_desktop_hub_window(
     root.mainloop()
 
 
+def _ensure_std_streams() -> None:
+    """Evita ``NoneType`` em ``sys.stdout``/``sys.stderr`` sob ``pythonw.exe`` ou GUI freeze."""
+    for attr in ("stdout", "stderr"):
+        if getattr(sys, attr, None) is None:
+            try:
+                setattr(sys, attr, open(os.devnull, "w", encoding="utf-8", errors="replace"))  # noqa: SIM115
+            except OSError:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_std_streams()
     parser = argparse.ArgumentParser(description="Climo Desktop App (WebView2 + Bandeja)")
     parser.add_argument("--headless", action="store_true", help="Não abre janela gráfica na inicialização")
     parser.add_argument("--port", type=int, default=0, help="Porta HTTP local (0 = automática/8787)")
@@ -547,10 +560,10 @@ def main(argv: list[str] | None = None) -> int:
     token = ensure_control_token(cfg)
     preferred_port = args.port if args.port > 0 else (cfg.inbox_port or 8787)
 
-    # Se a Central Web já estiver rodando nesta porta, apenas abre no navegador e sai limpo.
+    # Se a Central Web já estiver rodando nesta porta, abre a interface gráfica e sai limpo.
     if not args.headless and _is_server_alive(preferred_port):
         existing_url = f"http://127.0.0.1:{preferred_port}/?token={token}"
-        _open_url_in_browser(existing_url)
+        open_control_window(existing_url)
         return 0
 
     port = args.port if args.port > 0 else _find_free_port(preferred_port)
@@ -590,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     tray_completed = False
+    tray_ref: Any = None
     try:
         import pystray  # type: ignore[import-not-found]
 
@@ -611,6 +625,16 @@ def main(argv: list[str] | None = None) -> int:
             _open_url_in_browser(control_url)
 
         def _quit(icon, _item):
+            try:
+                import webview  # type: ignore[import-not-found]
+
+                for win in list(getattr(webview, "windows", []) or []):
+                    try:
+                        win.destroy()
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001
+                pass
             icon.stop()
             _shutdown()
 
@@ -625,11 +649,15 @@ def main(argv: list[str] | None = None) -> int:
             pystray.MenuItem("Sair do Climo", _quit),
         )
         tray = pystray.Icon("climo", icon_img, f"Climo v{__version__}", menu)
+        tray_ref = tray
 
-        if not args.headless:
-            threading.Thread(target=open_control_window, args=(control_url,), daemon=True).start()
-        tray.run()
-        tray_completed = True
+        if not args.headless and hasattr(tray, "run_detached"):
+            tray.run_detached()
+        else:
+            if not args.headless:
+                threading.Thread(target=open_control_window, args=(control_url,), daemon=True).start()
+            tray.run()
+            tray_completed = True
     except Exception as exc:  # noqa: BLE001
         log.warning("Bandeja do sistema indisponível (%s); usando janela de fallback.", exc)
 
@@ -652,6 +680,11 @@ def main(argv: list[str] | None = None) -> int:
                 except KeyboardInterrupt:
                     pass
     finally:
+        if tray_ref is not None:
+            try:
+                tray_ref.stop()
+            except Exception:  # noqa: BLE001
+                pass
         _shutdown()
 
     return 0

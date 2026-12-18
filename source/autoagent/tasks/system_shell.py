@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..config import Config
 from ..logging_setup import get_logger
@@ -627,7 +627,6 @@ def rodar_system_shell(
             "o modo restrito conscientemente."
         )
 
-    resultado_comando: dict[str, Any] | None = None
     if ordem.comando:
         resultado = rodar_comando(
             ordem.comando,
@@ -635,7 +634,6 @@ def rodar_system_shell(
             cwd=ordem.cwd or None,
             timeout=timeout,
         )
-        resultado_comando = resultado
         linhas = [
             "=== COMANDO ===",
             f"shell: {resultado['shell']}",

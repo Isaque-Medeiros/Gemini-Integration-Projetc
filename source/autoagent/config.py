@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 try:  # python-dotenv é opcional em runtime empacotado, mas usado quando instalado
     from dotenv import load_dotenv
@@ -25,7 +25,6 @@ except ImportError:  # pragma: no cover
         return False
 
 from .settings_store import KeyringBackend, apply_settings_to_env, get_secret
-
 
 # --------------------------------------------------------------------------- #
 # Utilidades
@@ -292,7 +291,7 @@ class Config:
         *,
         data_dir: Path | None = None,
         keyring_backend: KeyringBackend | None = None,
-    ) -> "Config":
+    ) -> Config:
         """Carrega ``settings.json``, ``keyring`` e ``.env`` sem gravar em ``install_dir``."""
         _PROBLEMAS.clear()
         install_dir, resolved_data_dir, msix_packaged = resolve_install_and_data_dirs(

@@ -10,14 +10,15 @@ grounding visual de VLMs, além de detectar botões/ícones sem acessibilidade
 from __future__ import annotations
 
 import io
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence, TypedDict, Union
+from typing import Any, TypedDict
 
 from .logging_setup import get_logger
 
 log = get_logger("vision_som")
 
-ImageLike = Union[bytes, bytearray, str, Path, Any]
+ImageLike = bytes | bytearray | str | Path | Any
 
 
 class VisionSoMError(RuntimeError):

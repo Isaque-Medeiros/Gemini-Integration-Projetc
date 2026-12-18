@@ -24,7 +24,7 @@ from pathlib import Path
 from autoagent.config import Config, get_config
 from autoagent.logging_setup import get_logger, setup_logging
 from autoagent.reporter import Reporter
-from autoagent.schemas import MODELOS, TIPOS, Order, OrderValidationError
+from autoagent.schemas import Order, OrderValidationError
 from autoagent.security import safe_filename
 
 log = get_logger("cli")
@@ -124,7 +124,6 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
     # --- Capacidades JARVIS -------------------------------------------------
     try:
         import pywinauto
-
         from pywinauto import Desktop
 
         total_janelas = len(Desktop(backend="uia").windows())
@@ -267,8 +266,8 @@ def cmd_doctor(config: Config, checar_whatsapp: bool = False) -> int:
 
     # Suporte Set-of-Marks (SoM)
     try:
-        import PIL  # noqa: F401
         import cv2  # noqa: F401
+        import PIL  # noqa: F401
 
         linha(
             OK if config.vision_enabled and config.som_overlay_enabled else WARN,

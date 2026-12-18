@@ -73,7 +73,7 @@ if (Test-Path $Destino) {
 
 # --- copia da aplicacao -----------------------------------------------------
 $arquivos = @(
-    "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
+    "Climo.exe", "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
     "control_server.py", "desktop_app.py",
     "requirements.txt", "pyproject.toml", "README.md",
     "models_config.py", "skills_rapidas.py", ".env.example"
@@ -137,6 +137,8 @@ if (Test-Path $init) {
 }
 
 $bat = Join-Path $Destino "AutoAgent.bat"
+$exeGui = Join-Path $Destino "Climo.exe"
+$alvoAtalho = if (Test-Path $exeGui) { $exeGui } else { $bat }
 $iconeArquivo = Join-Path $Destino "installer\Climo.ico"
 if (Test-Path $iconeArquivo) {
     $icone = "$iconeArquivo,0"
@@ -157,10 +159,10 @@ if (-not $SemAtalhos) {
     $desktop = [Environment]::GetFolderPath("Desktop")
     if ($desktop) {
         $atalho = $ws.CreateShortcut((Join-Path $desktop "Climo.lnk"))
-        $atalho.TargetPath = $bat
+        $atalho.TargetPath = $alvoAtalho
         $atalho.WorkingDirectory = $Destino
         $atalho.IconLocation = $icone
-        $atalho.Description = "Climo - inicia o sistema se nao estiver rodando"
+        $atalho.Description = "Climo - abre a interface grafica do assistente"
         $atalho.Save()
         Escrever "atalho Climo na Area de Trabalho"
     }
@@ -168,7 +170,7 @@ if (-not $SemAtalhos) {
     $pastaStartup = [Environment]::GetFolderPath("Startup")
     if ($pastaStartup) {
         $atalhoAuto = $ws.CreateShortcut((Join-Path $pastaStartup "Climo.lnk"))
-        $atalhoAuto.TargetPath = $bat
+        $atalhoAuto.TargetPath = $alvoAtalho
         $atalhoAuto.Arguments = "/silent"
         $atalhoAuto.WorkingDirectory = $Destino
         $atalhoAuto.WindowStyle = 7
@@ -229,7 +231,7 @@ Write-Host ""
 
 if ($Iniciar) {
     Escrever "iniciando o Climo..."
-    Start-Process -FilePath $bat -WorkingDirectory $Destino | Out-Null
+    Start-Process -FilePath $alvoAtalho -WorkingDirectory $Destino | Out-Null
 }
 
 exit 0

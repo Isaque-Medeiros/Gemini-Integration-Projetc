@@ -116,7 +116,7 @@ def _destino(config: Config, nome: str) -> Path:
     return config.reports_dir / safe_filename(nome, "midia")
 
 
-def _para_rgb(captura) -> "Any":
+def _para_rgb(captura) -> Any:
     """BGRA do mss → RGB para PIL/cv2 (sem depender do cv2 aqui)."""
     import numpy as np
 

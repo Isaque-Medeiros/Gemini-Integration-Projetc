@@ -24,7 +24,7 @@
 #define AppCNPJ "69.410.752/0001-27"
 #define AppSite "https://isaque-medeiros.github.io/Gemini-Integration-Projetc/"
 #define AppGitHub "https://github.com/Isaque-Medeiros/Gemini-Integration-Projetc"
-#define AppExe "AutoAgent.bat"
+#define AppExe "Climo.exe"
 
 [Setup]
 AppId={{7E2A5C64-3B1D-4F58-9E0A-2B6C1D8F4A31}
@@ -91,6 +91,7 @@ Type: files; Name: "{app}\watcher.py"
 Type: files; Name: "{app}\inbox_server.py"
 Type: files; Name: "{app}\control_server.py"
 Type: files; Name: "{app}\desktop_app.py"
+Type: files; Name: "{app}\Climo.exe"
 Type: files; Name: "{app}\AutoAgent.bat"
 Type: files; Name: "{app}\requirements.txt"
 Type: files; Name: "{app}\pyproject.toml"

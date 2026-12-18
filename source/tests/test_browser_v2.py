@@ -405,7 +405,7 @@ def test_mouse_stroke_bloqueia_falso_positivo_e_valida_desenho(tmp_path, monkeyp
 
 
 def test_anti_loop_injeta_alerta_ao_repetir_acao_no_mesmo_estado(tmp_path):
-    cfg = make_config(tmp_path)
+    make_config(tmp_path)
     prompts_recebidos = []
 
     item_btn = {

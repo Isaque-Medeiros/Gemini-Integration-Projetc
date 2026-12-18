@@ -32,10 +32,11 @@ import math
 import os
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 from urllib.parse import quote_plus
 
 from ..config import Config
@@ -515,7 +516,7 @@ def interpolar_trajetoria(
 
     passos = max(1, min(30, int(passos_por_segmento or 6)))
     saida: list[tuple[int, int]] = [(int(round(brutos[0][0])), int(round(brutos[0][1])))]
-    for (x0, y0), (x1, y1) in zip(brutos, brutos[1:]):
+    for (x0, y0), (x1, y1) in zip(brutos, brutos[1:], strict=False):
         for s in range(1, passos + 1):
             t = s / passos
             px = int(round(x0 + (x1 - x0) * t))

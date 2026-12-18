@@ -9,8 +9,9 @@ imagem redimensionada para VLM/SoM) e coordenadas absolutas do desktop virtual
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .logging_setup import get_logger
 
@@ -214,7 +215,7 @@ class ScreenGeometry:
         mss_monitors: Sequence[Mapping[str, Any] | MonitorInfo],
         *,
         scales: Mapping[int, float] | None = None,
-    ) -> "ScreenGeometry":
+    ) -> ScreenGeometry:
         """Constrói ``ScreenGeometry`` a partir de ``sct.monitors`` do ``mss``.
 
         Suporta ``monitors[0]`` como desktop virtual (mesmo com X/Y negativos) e
@@ -266,7 +267,7 @@ class ScreenGeometry:
         return cls(fisicos, virtual=virtual)
 
     @classmethod
-    def current(cls) -> "ScreenGeometry":
+    def current(cls) -> ScreenGeometry:
         """Captura a geometria atual dos monitores via ``mss`` (ativa DPI awareness)."""
         ensure_dpi_awareness()
         from .media_capture import _abrir_mss

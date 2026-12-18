@@ -879,8 +879,11 @@ $BtnAbrirPainel.Add_Click({
     $pyExe = Join-Path $script:finalDestino "venv\Scripts\python.exe"
     $pywExe = Join-Path $script:finalDestino "venv\Scripts\pythonw.exe"
     $desktopPy = Join-Path $script:finalDestino "desktop_app.py"
+    $climoExe = Join-Path $script:finalDestino "Climo.exe"
     if (Test-ClimoHealth) {
         Start-Process $script:finalPcUrl
+    } elseif (Test-Path $climoExe) {
+        Start-Process -FilePath $climoExe -WorkingDirectory $script:finalDestino
     } elseif ((Test-Path $pyExe) -and (Test-Path $desktopPy)) {
         $runner = if (Test-Path $pywExe) { $pywExe } else { $pyExe }
         Start-Process -FilePath $runner -ArgumentList "`"$desktopPy`"" -WorkingDirectory $script:finalDestino

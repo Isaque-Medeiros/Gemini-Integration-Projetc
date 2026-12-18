@@ -20,9 +20,10 @@ import copy
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 EVENT_TYPES = frozenset(
     {

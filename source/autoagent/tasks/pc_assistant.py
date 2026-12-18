@@ -22,7 +22,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import html
-import io
 import ipaddress
 import json
 import os
@@ -38,10 +37,11 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
-from datetime import datetime, timedelta
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from ..config import Config
 from ..logging_setup import get_logger
@@ -1187,7 +1187,7 @@ def ocr_arquivo(origem: Path) -> dict[str, Any]:
             continue
         if txt:
             linhas.append({"texto": txt, "confianca": conf})
-    texto_completo = "\n".join(l["texto"] for l in linhas)
+    texto_completo = "\n".join(item["texto"] for item in linhas)
     return {"arquivo": str(origem), "linhas": len(linhas), "texto": texto_completo, "itens": linhas[:80]}
 
 

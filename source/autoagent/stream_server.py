@@ -21,10 +21,10 @@ import io
 import os
 import threading
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from .config import Config
 from .coordinates import MonitorInfo, ScreenGeometry, ensure_dpi_awareness
@@ -690,9 +690,9 @@ async def negotiate_webrtc_offer(
             "reason": "aiortc não instalado; usando fallback WebSocket /ws/stream.",
         }
 
+    import numpy as np
     from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack  # type: ignore[import-not-found]
     from av import VideoFrame  # type: ignore[import-not-found]
-    import numpy as np
     from PIL import Image
 
     class _StreamerVideoTrack(VideoStreamTrack):

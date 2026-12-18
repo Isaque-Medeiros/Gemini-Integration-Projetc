@@ -24,9 +24,10 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Literal
 
 from .config import Config
 from .logging_setup import get_logger
@@ -60,7 +61,7 @@ class ContentPart:
     mime_type: str = "image/jpeg"
 
     @classmethod
-    def from_text(cls, text: str) -> "ContentPart":
+    def from_text(cls, text: str) -> ContentPart:
         return cls(type="text", text=text)
 
     @classmethod
@@ -68,7 +69,7 @@ class ContentPart:
         cls,
         data: bytes | bytearray | str | Path,
         mime_type: str = "",
-    ) -> "ContentPart":
+    ) -> ContentPart:
         return cls(type="image", data=data, mime_type=mime_type)
 
 

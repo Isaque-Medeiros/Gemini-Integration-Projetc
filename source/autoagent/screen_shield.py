@@ -40,7 +40,7 @@ def _arquivo_estado(state_dir_ou_cfg: Any) -> Path:
 
 
 def _hash_pin(pin: str, salt: str) -> str:
-    return hashlib.sha256(f"{salt}:{pin}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{salt}:{pin}".encode()).hexdigest()
 
 
 def ler_estado_shield(state_dir_ou_cfg: Any) -> dict[str, Any]:

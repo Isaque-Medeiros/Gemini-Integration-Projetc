@@ -535,8 +535,8 @@ def executar_bypass(ordem, config: Config, plano: Plano | None = None) -> tuple[
     try:
         from playwright.sync_api import sync_playwright
 
-        from .tasks.chrome import abrir_contexto, pagina_de_trabalho
         from .security import validate_url
+        from .tasks.chrome import abrir_contexto, pagina_de_trabalho
 
         url = validate_url(plano.url_direta, config.allowed_domains)
         with sync_playwright() as p:

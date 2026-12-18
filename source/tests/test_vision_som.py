@@ -4,8 +4,6 @@ import importlib.util
 import io
 from types import SimpleNamespace
 
-import pytest
-
 from autoagent import vision_som
 from autoagent.vision_som import (
     anotar_som,

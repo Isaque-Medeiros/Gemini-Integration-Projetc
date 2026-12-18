@@ -16,10 +16,10 @@ import subprocess
 import sys
 import time
 import traceback
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
 from urllib.parse import urlparse
 
 from .config import Config
@@ -36,7 +36,6 @@ from .reporter import Reporter, TaskReport
 from .schemas import Order
 from .security import safe_filename, validate_script_args
 from .tasks import (
-    ACOES_SUPORTADAS,
     criar_documento_docx,
     enviar_whatsapp_direto,
     rodar_browser_autonomo,

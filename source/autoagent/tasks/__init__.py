@@ -5,14 +5,14 @@ configuração, faz o trabalho e devolve um texto de saída/artefatos. Erros sã
 levantados como exceções — o ``executor`` central transforma em relatório.
 """
 
-from .docx_task import criar_documento_docx
-from .whatsapp import enviar_whatsapp_direto, verificar_sessao_whatsapp
 from .browser import rodar_browser_autonomo
-from .code import rodar_harness_desenvolvimento, publicar_no_github, resolver_backend_codigo
+from .code import publicar_no_github, resolver_backend_codigo, rodar_harness_desenvolvimento
+from .docx_task import criar_documento_docx
 from .native_coder import rodar_codigo_nativo
+from .pc_assistant import executar_pc_assistant
 from .script_local import rodar_script_local
 from .system_shell import ACOES_SUPORTADAS, rodar_system_shell
-from .pc_assistant import executar_pc_assistant
+from .whatsapp import enviar_whatsapp_direto, verificar_sessao_whatsapp
 
 __all__ = [
     "criar_documento_docx",

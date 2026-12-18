@@ -390,7 +390,7 @@ def test_draw_path_multi_stroke_canvas_e_primitivas(tmp_path, monkeypatch):
     ups = [i for i, ev in enumerate(eventos) if ev[0] == "mouseUp"]
     assert len(downs) == 4 and len(ups) == 4
     # Garante que cada traço ergue o botão antes de mover para o próximo traço
-    for d, u in zip(downs, ups):
+    for d, u in zip(downs, ups, strict=True):
         assert d < u
     # Todos os pontos mapeados ficam dentro da região do canvas
     xs = [ev[1] for ev in eventos if ev[0] == "moveTo"]

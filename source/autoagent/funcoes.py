@@ -10,7 +10,7 @@ Serve a três propósitos:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .schemas import (
     ACOES_AGENDAMENTO,

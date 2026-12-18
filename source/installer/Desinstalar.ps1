@@ -127,7 +127,7 @@ if (-not $SemRegistro) {
 
 # --- 4) arquivos da aplicacao ----------------------------------------------
 $arquivos = @(
-    "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
+    "Climo.exe", "AutoAgent.bat", "cli.py", "watcher.py", "inbox_server.py",
     "control_server.py", "desktop_app.py",
     "requirements.txt", "pyproject.toml", "README.md",
     "models_config.py", "skills_rapidas.py", ".env.example"

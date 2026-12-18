@@ -17,14 +17,14 @@ Motor híbrido DOM profundo + Set-of-Marks (SoM) + Visão Multimodal (VLM):
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 from urllib.parse import urlparse
 
 from ..config import Config

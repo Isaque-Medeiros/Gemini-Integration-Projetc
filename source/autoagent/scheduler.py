@@ -16,9 +16,9 @@ import re
 import secrets
 import subprocess
 import threading
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from .config import Config
 from .logging_setup import get_logger

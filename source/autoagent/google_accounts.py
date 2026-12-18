@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -234,7 +233,6 @@ def emails_na_tela(texto: str) -> list[str]:
 def detectar_2fa(page) -> dict[str, Any] | None:
     """Retorna detalhes do desafio de 2FA, ou ``None`` se não houver."""
     texto = _texto_tela(page)
-    url = (page.url or "").lower()
 
     indicios = bool(_RE_2FA.search(texto))
     if not indicios:
@@ -509,7 +507,6 @@ def login_conta(
 ) -> tuple[str, list[str]]:
     """Login assistido com credencial do Cofre e ponte de 2FA."""
     perfil = resolver_perfil(config, conta)
-    emails = {perfil["email"].lower()} if perfil["email"] else set()
 
     senha = obter_credencial(perfil["email"] or conta)
     if senha is None:

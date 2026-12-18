@@ -15,10 +15,11 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .logging_setup import get_logger
 from .security import safe_filename
@@ -92,7 +93,7 @@ class SkillRecord:
         return dados
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "SkillRecord":
+    def from_dict(cls, data: Mapping[str, Any]) -> SkillRecord:
         return cls(
             slug=str(data.get("slug") or ""),
             nome=str(data.get("nome") or data.get("padrao_instrucao") or ""),
