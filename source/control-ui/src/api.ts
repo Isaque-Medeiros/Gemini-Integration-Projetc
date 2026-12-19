@@ -111,7 +111,28 @@ async function requestJson<T>(
   }
   const base = getSavedServerUrl()
   const url = `${base}${path}`
-  const resp = await fetch(url, { ...init, headers })
+  let resp: Response
+  try {
+    resp = await fetch(url, { ...init, headers })
+  } catch (err) {
+    if (
+      window.location.protocol === 'https:' &&
+      base.startsWith('http://')
+    ) {
+      throw new Error(
+        `Bloqueado pelo navegador (HTTPS não acessa endereço HTTP local). Abra diretamente ${base} no navegador do celular (ou use um endereço HTTPS/Tailscale).`,
+      )
+    }
+    if (base.includes('127.0.0.1') || base.includes('localhost')) {
+      throw new Error(
+        'O endereço 127.0.0.1 só funciona no próprio PC. No celular, ative o modo "Wi-Fi de casa/escritório" no Climo do PC e use o link com o IP da rede (ex: http://192.168.x.x:8787).',
+      )
+    }
+    const rawMsg = err instanceof Error ? err.message : 'Failed to fetch'
+    throw new Error(
+      `Não foi possível alcançar o PC (${rawMsg}). Verifique se: (1) o Climo está em modo "Wi-Fi de casa/escritório" (0.0.0.0) e foi reiniciado; (2) celular e PC estão na mesma rede; (3) o Firewall do Windows permite a porta 8787.`,
+    )
+  }
   const data = await resp.json().catch(() => ({}))
   if (!resp.ok) {
     const msg =

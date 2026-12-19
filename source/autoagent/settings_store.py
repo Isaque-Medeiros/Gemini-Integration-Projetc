@@ -295,9 +295,14 @@ def apply_settings_to_env(data_dir: Path) -> None:
     if not dados:
         return
     for json_key, env_key in ENV_BY_SETTING.items():
-        if json_key not in dados or env_key in os.environ:
+        if env_key in os.environ:
             continue
-        val = dados[json_key]
+        if json_key in dados:
+            val = dados[json_key]
+        elif env_key in dados:
+            val = dados[env_key]
+        else:
+            continue
         if isinstance(val, bool):
             os.environ[env_key] = "true" if val else "false"
         elif isinstance(val, list):

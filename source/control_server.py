@@ -264,10 +264,15 @@ def detectar_acao_destrutiva(order_data: Mapping[str, Any], user_text: str = "")
 # Conversão Linguagem Natural -> Order
 # --------------------------------------------------------------------------- #
 
-_PROMPT_NL_TO_ORDER = """Você é o planejador de ordens do Climo (agente autônomo local).
-Converta o pedido em português do usuário em UMA ordem JSON válida para execução no PC.
+_PROMPT_NL_TO_ORDER = """Você é o Climo (assistente inteligente e agente autônomo local no Windows).
+Primeiro, decida se a mensagem do usuário é uma CONVERSA ou uma AÇÃO no computador:
 
-Tipos suportados:
+- Use "modo": "conversa" para saudações ("oi", "olá", "bom dia", "tudo bem?"), agradecimentos, despedidas, perguntas gerais de conhecimento, dúvidas sobre o Climo, pedidos de explicação ou qualquer mensagem que NÃO peça para executar algo no PC/navegador/arquivos/código.
+  Nesses casos, responda naturalmente em português no campo "resposta" (curto, simpático e útil) e NÃO inclua "ordem"!
+
+- Use "modo": "acao" SOMENTE quando o usuário pedir claramente para fazer algo no computador, navegador, código, arquivos, agendamentos, mídia ou aplicativos.
+
+Tipos suportados (quando "modo": "acao"):
 - "browser": navegar em sites, preencher formulários web, pesquisas web, YouTube, Gmail. Requer "instrucao".
 - "desktop_jarvis": controlar apps nativos do Windows (Bloco de Notas, Paint, Calculadora, abrir/focar janelas, clicar/digitar na tela, Screen Shield). Requer "instrucao".
 - "pc_assistant": ações rápidas locais sem gastar tokens extras! Use "acao" e opcionalmente "caminho", "destino", "alvo", "parametros":
@@ -285,16 +290,77 @@ Tipos suportados:
 
 Modelos válidos: "auto", "deepseek-api", "deepseek-reasoner", "deepseek-local", "gemma4-local", "gemini-flash", "gemini-pro", "vision-local", "vision-cloud".
 
-Responda APENAS JSON válido no formato:
+Responda APENAS JSON válido em UM dos formatos:
+1) Conversa:
 {
+  "modo": "conversa",
+  "resposta": "sua resposta amigável em português"
+}
+2) Ação:
+{
+  "modo": "acao",
   "explicacao": "breve explicação do plano para mostrar ao usuário",
   "ordem": {
-    "id": "chat_...",
     "tipo": "...",
     "modelo": "...",
     "...campos do tipo..."
   }
 }"""
+
+_RE_SAUDACAO_CURTA = re.compile(
+    r"^\s*(?:oi+|ol[áa]+|opa+|eae+|e\s+a[íi]|fala+|salve+|hey+|hello+|hi+|"
+    r"bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+(?:bem|bom|certo|joia|ótimo|otimo)|"
+    r"td\s+(?:bem|bom|certo)|como\s+(?:vai|vc\s+est[áa]|voc[êe]\s+est[áa]|est[áa]))"
+    r"(?:\s+(?:climo|ia|assistente|amigo|mano|bro|cara|pessoal|tudo\s+bem|td\s+bem|como\s+vai))*"
+    r"[\s!?.,;:]*$",
+    re.IGNORECASE,
+)
+_RE_AGRADECIMENTO_CURTO = re.compile(
+    r"^\s*(?:obrigad[oa]+|valeu+|vlw+|thanks+|thank\s+you|muito\s+obrigad[oa]+|"
+    r"tmj|show|top|perfeito|ótimo|otimo|legal|massa|blz|beleza|ok+|okay|entendi|combinado)"
+    r"(?:\s+(?:demais|mesmo|climo|amigo|mano|pela\s+ajuda))*"
+    r"[\s!?.,;:]*$",
+    re.IGNORECASE,
+)
+_RE_DESPEDIDA_CURTA = re.compile(
+    r"^\s*(?:tchau+|at[ée]\s+(?:mais|logo|amanh[ãa])|falou+|flw+|bye+|xau+|boa\s+semana)"
+    r"(?:\s+(?:climo|amigo|mano))*"
+    r"[\s!?.,;:]*$",
+    re.IGNORECASE,
+)
+_RE_PERGUNTA_IDENTIDADE = re.compile(
+    r"^\s*(?:quem\s+[ée]\s+voc[êe]|qual\s+(?:[ée]\s+)?(?:o\s+)?seu\s+nome|"
+    r"o\s+que\s+(?:voc[êe]|vc)\s+(?:faz|pode\s+fazer|sabe\s+fazer|consegue\s+fazer)|"
+    r"como\s+(?:voc[êe]|vc)\s+funciona|me\s+ajuda|ajuda|help|menu)\s*[!?.,]*$",
+    re.IGNORECASE,
+)
+
+
+def _classificar_conversa_deterministica(texto: str) -> str | None:
+    """Identifica mensagens puramente conversacionais sem gastar tokens nem criar tarefas."""
+    msg = (texto or "").strip()
+    if not msg:
+        return None
+    if len(msg) > 120:
+        return None
+    if _RE_SAUDACAO_CURTA.match(msg):
+        return (
+            "Olá! Tudo ótimo por aqui. Pode conversar comigo normalmente ou pedir "
+            "para eu fazer algo no seu computador (abrir sites, criar código, organizar "
+            "arquivos, tirar print, ajustar volume, agendar lembretes e muito mais)."
+        )
+    if _RE_AGRADECIMENTO_CURTO.match(msg):
+        return "De nada! Qualquer coisa que precisar — seja conversar ou automatizar algo no PC — é só chamar."
+    if _RE_DESPEDIDA_CURTA.match(msg):
+        return "Até mais! Quando precisar, estou por aqui."
+    if _RE_PERGUNTA_IDENTIDADE.match(msg):
+        return (
+            "Eu sou o Climo, seu assistente e agente local no Windows! "
+            "Posso bater papo, responder dúvidas e também executar tarefas no PC quando você pedir: "
+            "navegar na web, controlar apps do Windows, criar/editar código, organizar arquivos, "
+            "ler PDF/DOCX/XLSX, fazer OCR, tirar print/gravar tela, ajustar volume/tema e criar agendamentos."
+        )
+    return None
 
 
 def _novo_id(prefixo: str = "chat") -> str:
@@ -897,18 +963,26 @@ class ControlPlaneService:
 
     # -- Chat Natural -------------------------------------------------------
 
-    def _construir_ordem_nl(
+    def _interpretar_mensagem_chat(
         self,
         mensagem: str,
         *,
         modelo: str = "",
         history: list[dict[str, Any]] | None = None,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> tuple[str | None, dict[str, Any] | None, str]:
+        """Decide se a mensagem é conversa direta ou ordem executável.
+
+        Retorna ``(resposta_conversa, ordem_dict, explicacao)``.
+        Quando ``resposta_conversa`` não é ``None``, nenhuma tarefa deve ser enfileirada.
+        """
+        resposta_rapida = _classificar_conversa_deterministica(mensagem)
+        if resposta_rapida is not None:
+            return resposta_rapida, None, ""
+
         mod = (modelo or self.config.default_model or "auto").strip().lower()
         if mod not in MODELOS:
             mod = self.config.default_model if self.config.default_model in MODELOS else "auto"
 
-        # Tenta usar o roteador LLM quando houver provedor configurado/ativo
         tem_llm = False
         try:
             tem_llm = bool(self.llm.cloud_configured() or self.llm.ollama_available())
@@ -923,7 +997,7 @@ class ControlPlaneService:
                 )
                 prompt = (
                     (f"Histórico recente:\n{contexto}\n\n" if contexto else "")
-                    + f"Pedido atual do usuário:\n{mensagem}"
+                    + f"Mensagem atual do usuário:\n{mensagem}"
                 )
                 bruto = self.llm.complete_json(
                     prompt,
@@ -932,20 +1006,52 @@ class ControlPlaneService:
                     max_tokens=700,
                 )
                 if isinstance(bruto, dict):
-                    ordem_cand = bruto.get("ordem") if isinstance(bruto.get("ordem"), dict) else bruto
+                    modo = str(bruto.get("modo") or "").strip().lower()
+                    resposta_txt = str(bruto.get("resposta") or "").strip()
+                    ordem_raw = bruto.get("ordem") if isinstance(bruto.get("ordem"), dict) else None
+
+                    # Modo conversa explícito ou resposta textual sem ordem
+                    if modo == "conversa" or (resposta_txt and ordem_raw is None and not bruto.get("tipo")):
+                        if resposta_txt:
+                            return resposta_txt, None, ""
+                        explic = str(bruto.get("explicacao") or "").strip()
+                        if explic:
+                            return explic, None, ""
+
+                    ordem_cand = ordem_raw if ordem_raw is not None else bruto
                     ordem_cand = dict(ordem_cand)
-                    if not ordem_cand.get("id"):
-                        ordem_cand["id"] = _novo_id("chat")
-                    if not ordem_cand.get("modelo"):
+                    # Sempre gera ID único no servidor para evitar colisões/datas fictícias da LLM
+                    ordem_cand["id"] = _novo_id("chat")
+                    if not ordem_cand.get("modelo") or ordem_cand.get("modelo") not in MODELOS:
                         ordem_cand["modelo"] = mod
                     # Garante validade pelo schema oficial
                     Order.parse(ordem_cand)
                     explicacao = str(bruto.get("explicacao") or f"Ordem '{ordem_cand['tipo']}' planejada via IA.")
-                    return ordem_cand, explicacao
+                    return None, ordem_cand, explicacao
             except (LLMError, OrderValidationError, Exception) as exc:  # noqa: BLE001
                 log.debug("Fallback determinístico no parser NL (%s)", exc)
 
-        return _nlp_para_ordem_deterministica(mensagem, modelo=mod)
+        ordem_det, explicacao_det = _nlp_para_ordem_deterministica(mensagem, modelo=mod)
+        return None, ordem_det, explicacao_det
+
+    def _construir_ordem_nl(
+        self,
+        mensagem: str,
+        *,
+        modelo: str = "",
+        history: list[dict[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        resposta, ordem_cand, explicacao = self._interpretar_mensagem_chat(
+            mensagem,
+            modelo=modelo,
+            history=history,
+        )
+        if ordem_cand is not None:
+            return ordem_cand, explicacao
+        mod = (modelo or self.config.default_model or "auto").strip().lower()
+        if mod not in MODELOS:
+            mod = self.config.default_model if self.config.default_model in MODELOS else "auto"
+        return _nlp_para_ordem_deterministica(mensagem, modelo=mod)[0], (resposta or "Conversa detectada.")
 
     def handle_chat(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         mensagem = str(
@@ -983,11 +1089,30 @@ class ControlPlaneService:
                 ordem_dict["id"] = _novo_id("chat")
             explicacao = f"Execução confirmada para ordem '{ordem_dict.get('tipo', '?')}'."
         else:
-            ordem_dict, explicacao = self._construir_ordem_nl(
+            resposta_conversa, ordem_cand, explicacao = self._interpretar_mensagem_chat(
                 mensagem,
                 modelo=modelo,
                 history=history,
             )
+            if resposta_conversa is not None or ordem_cand is None:
+                texto_resp = resposta_conversa or "Como posso ajudar você hoje?"
+                assist_msg = {
+                    "id": _novo_id("msg"),
+                    "conversation_id": conversation_id,
+                    "role": "assistant",
+                    "text": texto_resp,
+                    "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "conversational": True,
+                    "engine": "Conversa",
+                    "modelo": modelo if modelo in MODELOS else self.config.default_model,
+                }
+                self._append_message(assist_msg)
+                return 200, {
+                    "ok": True,
+                    "conversational": True,
+                    "message": assist_msg,
+                }
+            ordem_dict = ordem_cand
 
         try:
             ordem_validada = Order.parse(ordem_dict)
@@ -1323,7 +1448,7 @@ class ControlPlaneService:
             self.config.seguranca_restrita = restrito
             val_str = "true" if restrito else "false"
             os.environ["SEGURANCA_RESTRITA"] = val_str
-            settings_patch["SEGURANCA_RESTRITA"] = restrito
+            settings_patch["seguranca_restrita"] = restrito
             env_updates["SEGURANCA_RESTRITA"] = val_str
 
         if "default_model" in payload:
@@ -1331,7 +1456,7 @@ class ControlPlaneService:
             if cand in MODELOS:
                 self.config.default_model = cand
                 os.environ["DEFAULT_MODEL"] = cand
-                settings_patch["DEFAULT_MODEL"] = cand
+                settings_patch["default_model"] = cand
                 env_updates["DEFAULT_MODEL"] = cand
 
         if "token_economy_modo" in payload:
@@ -1339,7 +1464,7 @@ class ControlPlaneService:
             self.config.token_economy_modo = econ
             val_econ = "true" if econ else "false"
             os.environ["TOKEN_ECONOMY_MODE"] = val_econ
-            settings_patch["TOKEN_ECONOMY_MODE"] = econ
+            settings_patch["token_economy_modo"] = econ
             env_updates["TOKEN_ECONOMY_MODE"] = val_econ
 
         if "inbox_host" in payload:
@@ -1349,7 +1474,7 @@ class ControlPlaneService:
                     self._restart_required = True
                 self.config.inbox_host = cand_host
                 os.environ["INBOX_HOST"] = cand_host
-                settings_patch["INBOX_HOST"] = cand_host
+                settings_patch["inbox_host"] = cand_host
                 env_updates["INBOX_HOST"] = cand_host
 
         key_map = (
@@ -1635,7 +1760,26 @@ def create_app(
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
+        origin = request.headers.get("origin") or ""
+        req_pna = (request.headers.get("access-control-request-private-network") or "").lower() == "true"
+        if request.method == "OPTIONS":
+            resp = Response(status_code=204)
+            if origin:
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                if req_pna:
+                    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp.headers.setdefault("Referrer-Policy", "no-referrer")
+            return resp
         resp = await call_next(request)
+        if origin:
+            resp.headers.setdefault("Access-Control-Allow-Origin", origin)
+            resp.headers.setdefault("Vary", "Origin")
+            if req_pna:
+                resp.headers.setdefault("Access-Control-Allow-Private-Network", "true")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -2148,6 +2292,18 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
     def _client_ip(self) -> str:
         return self.client_address[0] if self.client_address else "local"
 
+    def _send_cors_headers(self, *, is_preflight: bool = False) -> None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        if is_preflight:
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        if (self.headers.get("Access-Control-Request-Private-Network") or "").lower() == "true":
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+
     def _send_bytes(
         self,
         code: int,
@@ -2158,6 +2314,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
+        self._send_cors_headers(is_preflight=False)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -2167,6 +2324,14 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if data:
             self.wfile.write(data)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self._send_cors_headers(is_preflight=True)
+        self.send_header("Content-Length", "0")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
 
     def _send_json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2183,6 +2348,19 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self._send_json(code, {"erro": err})
             return False
         return True
+
+    def _drain_request_body(self, max_bytes: int = 64 * 1024) -> None:
+        """Consome corpo HTTP residual em rotas POST sem payload para preservar keep-alive."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return
+        if length <= max_bytes:
+            self.rfile.read(length)
+        else:
+            self.close_connection = True
 
     def _read_json_body(self, max_bytes: int = MAX_CORPO) -> tuple[bool, Any]:
         try:
@@ -2528,6 +2706,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/tasks/") and path.endswith("/cancel"):
+            self._drain_request_body()
             tid = urllib.parse.unquote(path[len("/api/tasks/") : -len("/cancel")]).strip("/")
             code, data = self.service.cancel_task(tid)
             self._send_json(code, data)
@@ -2674,6 +2853,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/schedules/") and path.endswith("/delete"):
+            self._drain_request_body()
             sid = urllib.parse.unquote(path[len("/api/schedules/") : -len("/delete")]).strip("/")
             code, data = self.service.delete_schedule(sid)
             self._send_json(code, data)

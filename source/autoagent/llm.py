@@ -802,7 +802,23 @@ class LLMClient:
                     kwargs.pop("response_format", None)
                     log.warning("Provedor recusou response_format; repetindo como texto.")
                     continue
-                if any(m in texto.lower() for m in ("invalid api key", "api_key_invalid", "authentication", "401", "403", "insufficient balance")):
+                if any(
+                    m in texto.lower()
+                    for m in (
+                        "invalid api key",
+                        "api_key_invalid",
+                        "authentication",
+                        "401",
+                        "403",
+                        "404",
+                        "not_found",
+                        "not found",
+                        "model_not_found",
+                        "is no longer available",
+                        "does not exist",
+                        "insufficient balance",
+                    )
+                ):
                     break
                 if deadline is not None and time.monotonic() >= deadline:
                     raise LLMTimeout("Prazo da tarefa esgotado durante a chamada ao modelo.") from exc

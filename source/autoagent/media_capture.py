@@ -307,8 +307,18 @@ def gravar_video(
         monitor_index=monitor_index,
     )
     gravador.iniciar()
-    time.sleep(duracao)
-    caminho = gravador.parar()
+    prazo = time.monotonic() + duracao
+    try:
+        while time.monotonic() < prazo:
+            try:
+                from .events import check_cancelled
+
+                check_cancelled(ordem_id)
+            except ImportError:
+                pass
+            time.sleep(min(0.25, max(0.05, prazo - time.monotonic())))
+    finally:
+        caminho = gravador.parar()
     if caminho is None:
         raise MediaError(
             "A gravação não produziu vídeo. Verifique se a sessão tem acesso à área "
