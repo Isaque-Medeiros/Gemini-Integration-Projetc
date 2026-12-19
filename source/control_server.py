@@ -311,20 +311,20 @@ _RE_SAUDACAO_CURTA = re.compile(
     r"^\s*(?:oi+|ol[áa]+|opa+|eae+|e\s+a[íi]|fala+|salve+|hey+|hello+|hi+|"
     r"bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+(?:bem|bom|certo|joia|ótimo|otimo)|"
     r"td\s+(?:bem|bom|certo)|como\s+(?:vai|vc\s+est[áa]|voc[êe]\s+est[áa]|est[áa]))"
-    r"(?:\s+(?:climo|ia|assistente|amigo|mano|bro|cara|pessoal|tudo\s+bem|td\s+bem|como\s+vai))*"
+    r"(?:[\s,;.!?]+(?:climo|ia|assistente|amigo|mano|bro|cara|pessoal|tudo\s+bem|td\s+bem|como\s+vai))*"
     r"[\s!?.,;:]*$",
     re.IGNORECASE,
 )
 _RE_AGRADECIMENTO_CURTO = re.compile(
     r"^\s*(?:obrigad[oa]+|valeu+|vlw+|thanks+|thank\s+you|muito\s+obrigad[oa]+|"
     r"tmj|show|top|perfeito|ótimo|otimo|legal|massa|blz|beleza|ok+|okay|entendi|combinado)"
-    r"(?:\s+(?:demais|mesmo|climo|amigo|mano|pela\s+ajuda))*"
+    r"(?:[\s,;.!?]+(?:demais|mesmo|climo|amigo|mano|pela\s+ajuda))*"
     r"[\s!?.,;:]*$",
     re.IGNORECASE,
 )
 _RE_DESPEDIDA_CURTA = re.compile(
     r"^\s*(?:tchau+|at[ée]\s+(?:mais|logo|amanh[ãa])|falou+|flw+|bye+|xau+|boa\s+semana)"
-    r"(?:\s+(?:climo|amigo|mano))*"
+    r"(?:[\s,;.!?]+(?:climo|amigo|mano))*"
     r"[\s!?.,;:]*$",
     re.IGNORECASE,
 )
