@@ -221,3 +221,103 @@ def test_gravar_video_respeita_cancelamento_cooperativo(tmp_path: Path, monkeypa
         gravar_video(cfg, tid, duracao_s=30)
     assert stopped["called"] is True
     assert time.monotonic() - t0 < 2.0
+
+
+def test_pairing_urls_identifica_escopo_e_tunel_ativo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _cfg, svc = _make_service(tmp_path)
+    monkeypatch.setattr(
+        svc.tunnel,
+        "status",
+        lambda port=None: {
+            "active": True,
+            "running": True,
+            "provider": "cloudflare",
+            "url": "https://climo-demo.trycloudflare.com",
+            "error": "",
+            "started_at": "2026-12-19T10:00:00",
+            "cloudflared_installed": True,
+            "cloudflared_path": "cloudflared.exe",
+            "tailscale_installed": True,
+            "tailscale_ip": "100.88.1.2",
+            "tailscale_dns": "pc.tail123.ts.net",
+            "tailscale_url": "http://pc.tail123.ts.net:8787",
+        },
+    )
+    settings = svc.get_settings()
+    assert settings["tunnel"]["active"] is True
+    urls = settings["pairing_urls"]
+    assert urls[0]["scope"] == "internet"
+    assert urls[0]["url"].startswith("https://climo-demo.trycloudflare.com/?token=")
+    assert any(u["scope"] == "tailscale" and "pc.tail123.ts.net" in u["url"] for u in urls)
+    assert urls[-1]["scope"] == "local"
+    assert "não abre no celular" in urls[-1]["label"].lower()
+
+
+def test_tunnel_endpoints_no_servidor_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg, svc = _make_service(tmp_path)
+    monkeypatch.setattr(
+        svc.tunnel,
+        "start",
+        lambda port=None, auto_install=True: {
+            "active": True,
+            "running": True,
+            "provider": "cloudflare",
+            "url": "https://climo-ok.trycloudflare.com",
+            "error": "",
+            "started_at": "2026-12-19T10:00:00",
+            "cloudflared_installed": True,
+            "cloudflared_path": "cloudflared.exe",
+            "tailscale_installed": False,
+            "tailscale_ip": "",
+            "tailscale_dns": "",
+            "tailscale_url": "",
+        },
+    )
+    monkeypatch.setattr(
+        svc.tunnel,
+        "stop",
+        lambda: {
+            "active": False,
+            "running": False,
+            "provider": "",
+            "url": "",
+            "error": "",
+            "started_at": "",
+            "cloudflared_installed": True,
+            "cloudflared_path": "cloudflared.exe",
+            "tailscale_installed": False,
+            "tailscale_ip": "",
+            "tailscale_dns": "",
+            "tailscale_url": "",
+        },
+    )
+    srv, _ = create_fallback_server(cfg, service=svc, host="127.0.0.1", port=0)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        headers = {"Authorization": f"Bearer {cfg.inbox_token}", "Content-Type": "application/json"}
+        conn.request("GET", "/api/tunnel/status", headers=headers)
+        r1 = conn.getresponse()
+        d1 = json.loads(r1.read().decode("utf-8"))
+        assert r1.status == 200
+        assert "pairing_urls" in d1
+
+        conn.request("POST", "/api/tunnel/start", body='{"auto_install": false}', headers=headers)
+        r2 = conn.getresponse()
+        d2 = json.loads(r2.read().decode("utf-8"))
+        assert r2.status == 200
+        assert d2["ok"] is True
+        assert d2["url"] == "https://climo-ok.trycloudflare.com"
+
+        conn.request("POST", "/api/tunnel/stop", body="{}", headers=headers)
+        r3 = conn.getresponse()
+        d3 = json.loads(r3.read().decode("utf-8"))
+        assert r3.status == 200
+        assert d3["ok"] is True
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

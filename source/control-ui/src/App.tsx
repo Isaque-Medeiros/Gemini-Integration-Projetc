@@ -653,12 +653,19 @@ export function App() {
 
             {view === 'security' && (
               <SecurityPanelView
+                token={token}
+                demoMode={demoMode}
                 settings={settings}
                 shield={shield}
                 models={models}
                 skills={skills}
                 runningTasks={runningTasks}
                 onUpdateSettings={handleUpdateSettings}
+                onRefreshSettings={async () => {
+                  if (demoMode || !token) return
+                  const updated = await controlApi.getSettings(token)
+                  setSettings(updated)
+                }}
                 onUnlockShield={handleUnlockShield}
                 onLockShield={handleLockShield}
                 onCancelTask={handleCancelTask}

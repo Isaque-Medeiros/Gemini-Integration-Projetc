@@ -8,6 +8,7 @@ import type {
   ShieldState,
   SkillItem,
   StreamStatus,
+  TunnelStatus,
   VoiceCommandResponse,
   VoiceStatus,
   VoiceTtsResponse,
@@ -207,6 +208,21 @@ export const controlApi = {
     requestJson<ControlSettings>('/api/settings', token, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getTunnelStatus: (token: string) =>
+    requestJson<TunnelStatus>('/api/tunnel/status', token),
+
+  startTunnel: (token: string, autoInstall = true) =>
+    requestJson<TunnelStatus>('/api/tunnel/start', token, {
+      method: 'POST',
+      body: JSON.stringify({ auto_install: autoInstall }),
+    }),
+
+  stopTunnel: (token: string) =>
+    requestJson<TunnelStatus>('/api/tunnel/stop', token, {
+      method: 'POST',
+      body: '{}',
     }),
 
   getShield: (token: string) =>

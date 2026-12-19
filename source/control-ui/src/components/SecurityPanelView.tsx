@@ -24,15 +24,19 @@ import type {
   ShieldState,
   SkillItem,
 } from '../types'
+import { controlApi } from '../api'
 import { PWAInstallButton } from './PWAInstallButton'
 
 interface SecurityPanelViewProps {
+  token?: string
+  demoMode?: boolean
   settings: ControlSettings | null
   shield: ShieldState | null
   models: ModelsStatus | null
   skills: SkillItem[]
   runningTasks: ClimoTask[]
   onUpdateSettings: (patch: SettingsUpdatePayload) => Promise<void>
+  onRefreshSettings?: () => Promise<void>
   onUnlockShield: (pin: string) => Promise<string>
   onLockShield: (pin: string, motivo: string) => Promise<void>
   onCancelTask: (id: string) => Promise<void>
@@ -40,12 +44,15 @@ interface SecurityPanelViewProps {
 }
 
 export function SecurityPanelView({
+  token = '',
+  demoMode = false,
   settings,
   shield,
   models,
   skills,
   runningTasks,
   onUpdateSettings,
+  onRefreshSettings,
   onUnlockShield,
   onLockShield,
   onCancelTask,
@@ -62,6 +69,7 @@ export function SecurityPanelView({
   const [savingKeys, setSavingKeys] = useState(false)
   const [configFeedback, setConfigFeedback] = useState('')
   const [copiedUrl, setCopiedUrl] = useState('')
+  const [tunnelBusy, setTunnelBusy] = useState(false)
 
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault()
@@ -131,8 +139,37 @@ export function SecurityPanelView({
     }
   }
 
+  const handleToggleTunnel = async (start: boolean) => {
+    if (demoMode || !token) {
+      setConfigFeedback('Conecte ao PC real para ativar o túnel HTTPS.')
+      return
+    }
+    setTunnelBusy(true)
+    setConfigFeedback('')
+    try {
+      const res = start
+        ? await controlApi.startTunnel(token, true)
+        : await controlApi.stopTunnel(token)
+      if (onRefreshSettings) await onRefreshSettings()
+      if (start) {
+        setConfigFeedback(
+          res.active
+            ? 'Túnel HTTPS ativo! Copie o link "Fora de casa — Túnel HTTPS" abaixo para abrir em qualquer Wi-Fi ou 4G.'
+            : res.error || 'Não foi possível iniciar o túnel HTTPS agora.',
+        )
+      } else {
+        setConfigFeedback('Túnel HTTPS encerrado.')
+      }
+    } catch (err) {
+      setConfigFeedback(err instanceof Error ? err.message : 'Erro ao controlar o túnel HTTPS.')
+    } finally {
+      setTunnelBusy(false)
+    }
+  }
+
   const restrito = Boolean(settings?.seguranca_restrita)
   const isWifiMode = settings?.host === '0.0.0.0'
+  const tunnelActive = Boolean(settings?.tunnel?.active)
 
   return (
     <div className="space-y-4">
@@ -304,19 +341,73 @@ export function SecurityPanelView({
               </div>
             )}
 
+            <div className="p-3 rounded-xl bg-[#F8FAFF] border border-[#DCE8FF] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#0A5CFF]" />
+                  <div>
+                    <div className="text-xs font-bold text-[#0B1B33]">
+                      Acesso fora de casa (outro Wi-Fi / 4G / 5G)
+                    </div>
+                    <div className="text-[11px] text-[#5A6B85]">
+                      {tunnelActive
+                        ? 'Túnel HTTPS público ativo — funciona em qualquer rede.'
+                        : 'Ative um túnel HTTPS gratuito (Cloudflare) sem abrir portas no roteador.'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={tunnelBusy}
+                  onClick={() => handleToggleTunnel(!tunnelActive)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                    tunnelActive
+                      ? 'bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEF2F2]'
+                      : 'bg-[#0A5CFF] text-white hover:bg-[#0047E0]'
+                  }`}
+                >
+                  {tunnelBusy
+                    ? tunnelActive
+                      ? 'Desativando...'
+                      : 'Criando túnel...'
+                    : tunnelActive
+                      ? 'Desativar túnel'
+                      : 'Ativar túnel HTTPS'}
+                </button>
+              </div>
+              {settings?.tunnel?.error && (
+                <div className="text-[11px] text-[#DC2626]">{settings.tunnel.error}</div>
+              )}
+              {!tunnelActive && (
+                <div className="text-[11px] text-[#5A6B85]">
+                  Aviso: o link <code className="font-mono">127.0.0.1</code> abaixo só abre neste PC — nunca use ele no celular.
+                </div>
+              )}
+            </div>
+
             <div className="space-y-2 pt-1">
               <div className="text-xs font-semibold text-[#0B1B33]">
                 Links prontos para abrir (já incluem seu código de acesso):
               </div>
               {(settings?.pairing_urls || []).map((item) => {
                 const copied = copiedUrl === item.url
+                const isInternet = item.scope === 'internet' || item.scope === 'tailscale'
+                const isLocal = item.scope === 'local'
                 return (
                   <div
                     key={item.url}
-                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8FAFF] border border-[#DCE8FF]"
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${
+                      isInternet
+                        ? 'bg-[#ECFDF5] border-[#A7F3D0]'
+                        : isLocal
+                          ? 'bg-[#F8FAFC] border-[#E2E8F0]'
+                          : 'bg-[#F8FAFF] border-[#DCE8FF]'
+                    }`}
                   >
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-[#0B1B33]">{item.label}</div>
+                      <div className={`text-[11px] font-semibold ${isInternet ? 'text-[#065F46]' : 'text-[#0B1B33]'}`}>
+                        {item.label}
+                      </div>
                       <div className="font-mono text-[11px] text-[#5A6B85] truncate">
                         {item.url}
                       </div>

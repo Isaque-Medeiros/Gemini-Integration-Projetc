@@ -60,6 +60,7 @@ from autoagent.settings_store import update_settings as persist_settings_store
 from autoagent.skill_memory import SkillMemory
 from autoagent.stream_server import ScreenStreamer, StreamError, negotiate_webrtc_offer
 from autoagent.tasks.pc_assistant import telemetria_sistema
+from autoagent.tunnel import TunnelManager
 from autoagent.voice import VoiceError, VoiceService, validar_risco_voz
 
 log = get_logger("control_server")
@@ -777,6 +778,7 @@ class ControlPlaneService:
             config,
             enqueue_callback=lambda payload, src: self.enqueue_order_dict(payload, source=src),
         )
+        self.tunnel = TunnelManager(config.data_dir, port=int(config.inbox_port or 8787))
         self.bus.subscribe(self._on_bus_event_for_stream)
 
     def _on_bus_event_for_stream(self, ev: dict[str, Any]) -> None:
@@ -850,6 +852,7 @@ class ControlPlaneService:
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             self._scheduler_thread.join(timeout=2)
         self.bus.unsubscribe(self._on_bus_event_for_stream)
+        self.tunnel.stop()
         self.streamer.close()
 
     # -- Autenticação -------------------------------------------------------
@@ -1398,17 +1401,81 @@ class ControlPlaneService:
             except OSError:
                 continue
 
+    def _build_pairing_urls(self, *, port: int, host: str, tok: str, tunnel_st: Mapping[str, Any]) -> list[dict[str, str]]:
+        q_tok = f"/?token={urllib.parse.quote(tok)}" if tok else "/"
+        lan_ips = self._detectar_ips_lan()
+        pairing_urls: list[dict[str, str]] = []
+        tunnel_url = str(tunnel_st.get("url") or "").strip().rstrip("/")
+        if tunnel_st.get("active") and tunnel_url:
+            pairing_urls.append(
+                {
+                    "label": "Fora de casa — Túnel HTTPS (qualquer Wi-Fi / 4G)",
+                    "url": f"{tunnel_url}{q_tok}",
+                    "scope": "internet",
+                }
+            )
+        ts_url = str(tunnel_st.get("tailscale_url") or "").strip().rstrip("/")
+        if ts_url:
+            pairing_urls.append(
+                {
+                    "label": "Fora de casa — Tailscale privado",
+                    "url": f"{ts_url}{q_tok}",
+                    "scope": "tailscale",
+                }
+            )
+        if host == "0.0.0.0":
+            for ip in lan_ips:
+                pairing_urls.append(
+                    {
+                        "label": f"Mesmo Wi-Fi local ({ip})",
+                        "url": f"http://{ip}:{port}{q_tok}",
+                        "scope": "lan",
+                    }
+                )
+        pairing_urls.append(
+            {
+                "label": "Somente neste computador (não abre no celular)",
+                "url": f"http://127.0.0.1:{port}{q_tok}",
+                "scope": "local",
+            }
+        )
+        return pairing_urls
+
+    def get_tunnel_status(self) -> dict[str, Any]:
+        port = int(self.config.inbox_port or 8787)
+        host = (self.config.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
+        tok = (self.config.inbox_token or "").strip()
+        st = self.tunnel.status(port=port)
+        st["pairing_urls"] = self._build_pairing_urls(port=port, host=host, tok=tok, tunnel_st=st)
+        return st
+
+    def start_tunnel(self, payload: Mapping[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        body = payload or {}
+        port = int(self.config.inbox_port or 8787)
+        auto_install = bool(body.get("auto_install", True))
+        st = self.tunnel.start(port=port, auto_install=auto_install)
+        host = (self.config.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
+        tok = (self.config.inbox_token or "").strip()
+        st["pairing_urls"] = self._build_pairing_urls(port=port, host=host, tok=tok, tunnel_st=st)
+        st["ok"] = bool(st.get("active"))
+        return (200 if st["ok"] else 502), st
+
+    def stop_tunnel(self) -> tuple[int, dict[str, Any]]:
+        port = int(self.config.inbox_port or 8787)
+        host = (self.config.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
+        tok = (self.config.inbox_token or "").strip()
+        st = self.tunnel.stop()
+        st["pairing_urls"] = self._build_pairing_urls(port=port, host=host, tok=tok, tunnel_st=st)
+        st["ok"] = True
+        return 200, st
+
     def get_settings(self) -> dict[str, Any]:
         port = int(self.config.inbox_port or 8787)
         host = (self.config.inbox_host or "127.0.0.1").strip() or "127.0.0.1"
         tok = (self.config.inbox_token or "").strip()
-        q_tok = f"/?token={urllib.parse.quote(tok)}" if tok else "/"
         lan_ips = self._detectar_ips_lan()
-        pairing_urls: list[dict[str, str]] = []
-        if host == "0.0.0.0":
-            for ip in lan_ips:
-                pairing_urls.append({"label": f"Wi-Fi local ({ip})", "url": f"http://{ip}:{port}{q_tok}"})
-        pairing_urls.append({"label": "Este computador", "url": f"http://127.0.0.1:{port}{q_tok}"})
+        tunnel_st = self.tunnel.status(port=port)
+        pairing_urls = self._build_pairing_urls(port=port, host=host, tok=tok, tunnel_st=tunnel_st)
 
         has_gem = bool((self.config.gemini_api_key or "").strip())
         has_ds = bool((self.config.deepseek_api_key or "").strip())
@@ -1436,6 +1503,7 @@ class ControlPlaneService:
             "ai_configured": has_gem or has_ds or has_oai or ollama_ok,
             "lan_ips": lan_ips,
             "pairing_urls": pairing_urls,
+            "tunnel": tunnel_st,
             "restart_required": bool(getattr(self, "_restart_required", False)),
         }
 
@@ -2060,6 +2128,24 @@ def create_app(
     async def api_telemetry():
         return svc.system_telemetry()
 
+    @app.get("/api/tunnel/status", dependencies=[Depends(require_auth)])
+    async def api_tunnel_status():
+        return svc.get_tunnel_status()
+
+    @app.post("/api/tunnel/start", dependencies=[Depends(require_auth)])
+    async def api_tunnel_start(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        code, data = svc.start_tunnel(body if isinstance(body, dict) else {})
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/tunnel/stop", dependencies=[Depends(require_auth)])
+    async def api_tunnel_stop():
+        code, data = svc.stop_tunnel()
+        return JSONResponse(status_code=code, content=data)
+
     @app.get("/api/schedules", dependencies=[Depends(require_auth)])
     async def api_list_schedules():
         return {"schedules": svc.list_schedules()}
@@ -2643,6 +2729,9 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if path == "/api/telemetry":
                 self._send_json(200, self.service.system_telemetry())
                 return
+            if path == "/api/tunnel/status":
+                self._send_json(200, self.service.get_tunnel_status())
+                return
             if path == "/api/schedules":
                 self._send_json(200, {"schedules": self.service.list_schedules()})
                 return
@@ -2828,6 +2917,24 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if not ok_body or not isinstance(payload, dict):
                 return
             code, data = self.service.voice_tts(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/tunnel/start":
+            payload = {}
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.start_tunnel(payload)
+            self._send_json(code, data)
+            return
+
+        if path == "/api/tunnel/stop":
+            self._drain_request_body()
+            code, data = self.service.stop_tunnel()
             self._send_json(code, data)
             return
 

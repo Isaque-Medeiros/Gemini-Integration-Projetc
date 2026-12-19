@@ -404,7 +404,7 @@ def show_desktop_hub_window(
     ).pack(anchor="w", padx=20, pady=(12, 0))
     tk.Label(
         header,
-        text=f"Central Web ativa na porta {port} ({'Wi-Fi + PC' if bind_host == '0.0.0.0' else 'PC / Tailscale'})",
+        text=f"Central Web ativa na porta {port} ({'Wi-Fi + PC' if bind_host == '0.0.0.0' else 'Apenas PC (ative o Túnel HTTPS para celular)'})",
         font=("Segoe UI", 9),
         fg="#DCE8FF",
         bg="#0A5CFF",
@@ -415,7 +415,7 @@ def show_desktop_hub_window(
 
     tk.Label(
         body,
-        text="Link para usar no Celular (Wi-Fi ou Tailscale):",
+        text="Link para usar no Celular (ative o Túnel HTTPS na aba Segurança para fora de casa):",
         font=("Segoe UI", 9, "bold"),
         fg="#0B1B33",
         bg="#FFFFFF",
@@ -619,7 +619,26 @@ def main(argv: list[str] | None = None) -> int:
             icon.update_menu()
 
         def _copy_phone_link(_icon, _item):
-            _copiar_texto_clipboard(phone_url)
+            st = svc.get_tunnel_status()
+            urls = st.get("pairing_urls") or []
+            escolhido = next((u["url"] for u in urls if u.get("scope") == "internet"), "")
+            if not escolhido:
+                escolhido = next((u["url"] for u in urls if u.get("scope") == "tailscale"), "")
+            if not escolhido:
+                escolhido = next((u["url"] for u in urls if u.get("scope") == "lan"), phone_url)
+            _copiar_texto_clipboard(escolhido)
+
+        def _start_and_copy_tunnel(_icon, _item):
+            def _bg():
+                _code, st = svc.start_tunnel({"auto_install": True})
+                urls = st.get("pairing_urls") or []
+                ext_url = next((u["url"] for u in urls if u.get("scope") == "internet"), "")
+                if ext_url:
+                    _copiar_texto_clipboard(ext_url)
+                else:
+                    log.warning("Falha ao ativar túnel pela bandeja: %s", st.get("error") or "erro desconhecido")
+
+            threading.Thread(target=_bg, name="climo-tray-tunnel", daemon=True).start()
 
         def _show_models(_icon, _item):
             _open_url_in_browser(control_url)
@@ -641,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         menu = pystray.Menu(
             pystray.MenuItem("Abrir Central de Controle", lambda _i, _m: _open_url_in_browser(control_url), default=True),
             pystray.MenuItem("Copiar link para celular", _copy_phone_link),
+            pystray.MenuItem("Ativar Túnel HTTPS e copiar link", _start_and_copy_tunnel),
             pystray.MenuItem(
                 lambda _item: "Retomar Agente" if paused_state["paused"] else "Pausar Agente (Parar Tudo)",
                 _toggle_pause,

@@ -102,6 +102,24 @@ export interface ModelsStatus {
 export interface PairingUrlItem {
   label: string
   url: string
+  scope?: 'internet' | 'tailscale' | 'lan' | 'local'
+}
+
+export interface TunnelStatus {
+  active: boolean
+  running: boolean
+  provider: string
+  url: string
+  error: string
+  started_at: string
+  cloudflared_installed: boolean
+  cloudflared_path: string
+  tailscale_installed: boolean
+  tailscale_ip: string
+  tailscale_dns: string
+  tailscale_url: string
+  pairing_urls?: PairingUrlItem[]
+  ok?: boolean
 }
 
 export interface ControlSettings {
@@ -121,6 +139,7 @@ export interface ControlSettings {
   ai_configured?: boolean
   lan_ips?: string[]
   pairing_urls?: PairingUrlItem[]
+  tunnel?: TunnelStatus
   restart_required?: boolean
 }
 

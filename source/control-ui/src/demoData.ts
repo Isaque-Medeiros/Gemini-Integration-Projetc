@@ -26,12 +26,14 @@ export const DEMO_SETTINGS: ControlSettings = {
   lan_ips: ['192.168.1.42'],
   pairing_urls: [
     {
-      label: 'Wi-Fi local (192.168.1.42)',
+      label: 'Mesmo Wi-Fi local (192.168.1.42)',
       url: 'http://192.168.1.42:8787/?token=climo-preview-exemplo',
+      scope: 'lan',
     },
     {
-      label: 'Este computador (PC / Tailscale)',
+      label: 'Somente neste computador (não abre no celular)',
       url: 'http://127.0.0.1:8787/?token=climo-preview-exemplo',
+      scope: 'local',
     },
   ],
   restart_required: false,
