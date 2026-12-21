@@ -5,16 +5,16 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
 
-  <!-- Substitua Publisher pelo Subject exato do certificado da Microsoft Store / Azure Trusted Signing -->
+  <!-- Identidade exata de Product management > Product identity no Microsoft Partner Center -->
   <Identity
-    Name="IsaqueDeMedeirosPinto.Climo"
-    Publisher="CN=Isaque de Medeiros Pinto, O=Isaque de Medeiros Pinto, C=BR"
+    Name="IsaquedeMedeiros.Climo"
+    Publisher="CN=694B8508-1DD3-44CF-A98D-EF63977CD04A"
     Version="3.3.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Climo — Auto Agent Desktop</DisplayName>
-    <PublisherDisplayName>Isaque de Medeiros Pinto (CNPJ 69.410.752/0001-27)</PublisherDisplayName>
+    <DisplayName>Climo</DisplayName>
+    <PublisherDisplayName>Isaque de Medeiros</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

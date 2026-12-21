@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pipeline automatizado de empacotamento MSIX + assinatura + WACK para Microsoft Store (Fase 7).
 .DESCRIPTION
@@ -13,7 +13,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "3.3.0.0",
-    [string]$Publisher = "CN=Isaque de Medeiros Pinto, O=Isaque de Medeiros Pinto, C=BR",
+    [string]$Publisher = "CN=694B8508-1DD3-44CF-A98D-EF63977CD04A",
     [string]$PfxPath = $env:MSIX_PFX_PATH,
     [string]$PfxPassword = $env:MSIX_PFX_PASSWORD,
     [string]$TimestampUrl = "http://timestamp.digicert.com",
@@ -58,10 +58,17 @@ New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $EngineDist (Join-Path $StageDir "climo-engine") -Recurse -Force
 Copy-Item (Join-Path $PSScriptRoot "Assets") (Join-Path $StageDir "Assets") -Recurse -Force
 
+# Remove diretório não utilizado do python-docx que contém [Content_Types].xml (nome reservado OPC que quebra o makeappx.exe)
+$UnusedDocxTemplate = Join-Path $StageDir "climo-engine\_internal\docx\templates\default-docx-template"
+if (Test-Path $UnusedDocxTemplate) {
+    Remove-Item $UnusedDocxTemplate -Recurse -Force
+}
+
 $ManifestRaw = Get-Content (Join-Path $PSScriptRoot "AppxManifest.xml") -Raw -Encoding UTF8
-$ManifestRaw = $ManifestRaw -replace 'Version="[^"]+"', "Version=`"$Version`""
-$ManifestRaw = $ManifestRaw -replace 'Publisher="[^"]+"', "Publisher=`"$Publisher`""
-$ManifestRaw | Set-Content (Join-Path $StageDir "AppxManifest.xml") -Encoding UTF8
+$ManifestRaw = $ManifestRaw -creplace '(\s)Version="[^"]+"', "`$1Version=`"$Version`""
+$ManifestRaw = $ManifestRaw -creplace '(\s)Publisher="[^"]+"', "`$1Publisher=`"$Publisher`""
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $StageDir "AppxManifest.xml"), $ManifestRaw, $Utf8NoBom)
 
 $WinKits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Directory -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^\d+\.\d+' } | Sort-Object Name -Descending | Select-Object -First 1

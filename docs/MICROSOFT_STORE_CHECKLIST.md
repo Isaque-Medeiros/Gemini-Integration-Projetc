@@ -28,9 +28,9 @@ Checklist após executar `build_msix.ps1`:
 ## 3. Preenchimento no Microsoft Partner Center
 
 ### Identidade do Pacote
-- **Package Identity Name:** `IsaqueDeMedeirosPinto.Climo`
-- **Publisher Display Name:** `Isaque de Medeiros Pinto`
-- **Publisher DN:** copiar exatamente o `Publisher` atribuído na conta do Partner Center para `source/msix/AppxManifest.xml`.
+- **Package Identity Name:** `IsaquedeMedeiros.Climo`
+- **Publisher Display Name:** `Isaque de Medeiros`
+- **Publisher DN:** `CN=694B8508-1DD3-44CF-A98D-EF63977CD04A` (copiado de *Product management → Product identity* no Partner Center)
 
 ### Justificativa da Capacidade Restrita `runFullTrust`
 Preencher no campo *Submission options / Restricted capability justification*:
