@@ -578,3 +578,9 @@ def diff_perceptual(
             return 0.0
         alterados = sum(1 for px in dados if px >= limiar_pixel)
         return float(max(0.0, min(1.0, alterados / len(dados))))
+
+
+# Aliases públicos estruturados para reuso em scene_understanding.py
+extrair_bbox = _extrair_bbox
+deduplicar_por_iou = _deduplicar_por_iou
+

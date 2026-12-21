@@ -694,6 +694,39 @@ export function SecurityPanelView({
               )
             })}
           </div>
+
+          {models?.quotas && Object.keys(models.quotas).length > 0 && (
+            <div className="pt-3 border-t border-[#E4EAF3] space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-[#5A6B85]">
+                Cotas e Cooldown (Hoje)
+              </div>
+              <div className="divide-y divide-[#F1F5F9] text-xs">
+                {Object.values(models.quotas).map((q) => {
+                  const statusColor =
+                    q.status === 'available'
+                      ? 'text-[#16A34A]'
+                      : q.status === 'cooldown'
+                        ? 'text-[#D97706]'
+                        : 'text-[#DC2626]'
+                  const statusText =
+                    q.status === 'available'
+                      ? 'ok'
+                      : q.cooldown_remaining_s > 0
+                        ? `${q.status} (${Math.ceil(q.cooldown_remaining_s)}s)`
+                        : q.status
+                  return (
+                    <div key={q.model_key} className="py-1.5 flex items-center justify-between gap-2">
+                      <span className="font-mono text-[#0B1B33] truncate">{q.model_key}</span>
+                      <span className="flex items-center gap-3 shrink-0 font-mono text-[11px]">
+                        <span className="text-[#5A6B85]">{q.tokens_used_today} tok</span>
+                        <span className={`font-semibold ${statusColor}`}>{statusText}</span>
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="bg-white border border-[#E4EAF3] rounded-2xl p-4 sm:p-5 space-y-3">

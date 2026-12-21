@@ -320,3 +320,16 @@ def fechar_janela(hwnd: int) -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+
+def cursor_pos() -> tuple[int, int] | None:
+    """Posição física atual do cursor ``(x, y)`` via Win32 ``GetCursorPos``."""
+    if not SOLO_WINDOWS or _user32 is None:
+        return None
+    try:
+        ponto = wintypes.POINT()
+        if _user32.GetCursorPos(ctypes.byref(ponto)):
+            return (int(ponto.x), int(ponto.y))
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+

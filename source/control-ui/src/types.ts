@@ -95,6 +95,20 @@ export interface SkillItem {
   atualizado_em: string
 }
 
+export interface ModelQuotaStatus {
+  model_key: string
+  provider: string
+  status: 'available' | 'cooldown' | 'exhausted' | 'unconfigured' | string
+  cooldown_until: number
+  cooldown_remaining_s: number
+  last_error_kind: string
+  last_retry_after_s: number | null
+  tokens_used_today: number
+  requests_today: number
+  avg_latency_ms: number
+  consecutive_failures: number
+}
+
 export interface ModelsStatus {
   deepseek_api: string
   gemini_api: string
@@ -106,6 +120,7 @@ export interface ModelsStatus {
   available_choices: string[]
   modelos_locais: Record<string, string>
   modelos_nuvem: Record<string, string>
+  quotas?: Record<string, ModelQuotaStatus>
 }
 
 export interface PairingUrlItem {

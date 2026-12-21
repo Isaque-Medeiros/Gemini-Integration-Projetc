@@ -1785,6 +1785,85 @@ class DesktopJarvis:
         """Decide próximo passo via SoM+VLM (Nível 3) ou texto/OCR (Nível 2/4)."""
         som_mapa: dict[int, Any] = {}
         regiao_som: dict[str, int] | None = None
+        scene_summary = ""
+        ground_crop_roi: dict[str, int] | None = None
+
+        # DIA 2: Tenta compreensão semântica + grounding PT-BR antes de chamar VLM/LLM.
+        # Não intercepta fluxos de desenho em canvas (draw_path/Paint).
+        if not _objetivo_exige_desenho(instrucao) and elementos:
+            try:
+                from ..scene_understanding import IntentVisualGrounder, SceneGraphBuilder
+
+                builder = getattr(self, "_scene_builder", None)
+                if builder is None:
+                    builder = SceneGraphBuilder()
+                    self._scene_builder = builder
+                grounder = getattr(self, "_intent_grounder", None)
+                if grounder is None:
+                    grounder = IntentVisualGrounder()
+                    self._intent_grounder = grounder
+
+                geom = self._geometria()
+                vb = geom.virtual_bounds()
+                uia_payload = [
+                    {
+                        "x": el.x,
+                        "y": el.y,
+                        "width": el.largura,
+                        "height": el.altura,
+                        "role": el.tipo,
+                        "label": el.nome,
+                        "text": el.nome,
+                    }
+                    for el in elementos
+                ]
+                win_title = next((el.janela for el in elementos if el.janela), "")
+                scene = builder.build(
+                    width=max(1, int(vb.width)),
+                    height=max(1, int(vb.height)),
+                    uia_elements=uia_payload,
+                    window_title=win_title,
+                    enable_cv=False,
+                )
+                scene_summary = scene.summary_compact
+                grounding = grounder.ground(instrucao, scene, allow_vlm_fallback=False)
+                if (
+                    grounding.resolved
+                    and grounding.element is not None
+                    and not grounding.ambiguous
+                    and grounding.action_hint in {"click", "close"}
+                ):
+                    gx, gy = grounding.element.center
+                    log.info(
+                        "SceneGrounder resolveu direto (conf=%.2f, zero VLM): %r @ (%d,%d)",
+                        grounding.confidence,
+                        grounding.element.label[:40],
+                        gx,
+                        gy,
+                    )
+                    return (
+                        {
+                            "acao": "click_xy",
+                            "x": int(gx),
+                            "y": int(gy),
+                            "motivo": f"grounding direto ({grounding.confidence:.2f}): {grounding.element.label[:50]}",
+                        },
+                        som_mapa,
+                        regiao_som,
+                    )
+                if grounding.crop_roi is not None and not grounding.ambiguous:
+                    ground_crop_roi = grounding.crop_roi
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Scene understanding indisponível neste passo: %s", exc)
+
+        if scene_summary:
+            entrada = f"{entrada}\n\nRESUMO SEMÂNTICO DA CENA (mascarado):\n{scene_summary}"
+        if ground_crop_roi:
+            entrada = (
+                f"{entrada}\nROI SUGERIDO PELO GROUNDING: "
+                f"left={ground_crop_roi['left']}, top={ground_crop_roi['top']}, "
+                f"width={ground_crop_roi['width']}, height={ground_crop_roi['height']}"
+            )
 
         if usar_visao and self.llm is not None and hasattr(self.llm, "chat_vision"):
             try:
@@ -2254,6 +2333,80 @@ class DesktopJarvis:
                 "para bloqueio/desbloqueio remoto em automação assistida."
             )
 
+        if tipo == "launch_app_fast":
+            nome = str(acao.get("app") or acao.get("texto") or texto or "").strip()
+            if not nome:
+                raise DesktopError("'app' obrigatório para launch_app_fast.")
+            from ..app_launcher import launch_app_fast
+
+            res = launch_app_fast(nome, dry_run=bool(acao.get("dry_run", False)))
+            return str(res.get("target") or nome), f"aberto rápido em {res.get('elapsed_ms')} ms ({res.get('source')})"
+
+        if tipo == "mouse_relative":
+            dx = int(acao.get("dx") or 0)
+            dy = int(acao.get("dy") or 0)
+            if dx == 0 and dy == 0:
+                raise DesktopError("Informe 'dx' e/ou 'dy' para mouse_relative.")
+            from ..input_driver import LowLevelInputDriver
+
+            with LowLevelInputDriver() as driver:
+                moved = driver.move_rel(dx, dy)
+            return f"rel({moved[0]},{moved[1]})", f"mouse movido relativamente em ({moved[0]}, {moved[1]})"
+
+        if tipo == "key_hold":
+            tecla = str(acao.get("tecla") or acao.get("key") or acao.get("texto") or texto or "").strip()
+            if not tecla:
+                raise DesktopError("'tecla' obrigatória para key_hold.")
+            duracao_s = float(acao.get("duracao_s") or acao.get("segundos") or 0.25)
+            from ..input_driver import LowLevelInputDriver
+
+            with LowLevelInputDriver() as driver:
+                driver.hold_key(tecla, duracao_s)
+            return tecla, f"tecla '{tecla}' segurada por {min(max(0.0, duracao_s), 10.0):.2f}s e liberada"
+
+        if tipo == "reactive_watch":
+            from ..input_driver import LowLevelInputDriver
+            from ..reactive_loop import ReactiveControlEngine, ROITracker, SafetyGuard
+            from ..stream_server import ScreenStreamer
+
+            roi = acao.get("roi")
+            fps = float(acao.get("fps") or 30.0)
+            duracao_s = max(0.05, min(float(acao.get("duracao_s") or acao.get("segundos") or 2.0), 30.0))
+            cor_raw = acao.get("target_rgb") or (255, 0, 0)
+            target_rgb = (int(cor_raw[0]), int(cor_raw[1]), int(cor_raw[2]))
+            tolerancia = int(acao.get("tolerance") or 45)
+            hold_tecla = acao.get("hold_key")
+
+            streamer = ScreenStreamer(self.config)
+            tracker = ROITracker(target_rgb=target_rgb, tolerance=tolerancia)
+            with LowLevelInputDriver() as driver:
+                guard = SafetyGuard(
+                    config=self.config,
+                    cancel_token=(lambda: get_event_bus().is_cancelled(self.ordem_id)) if self.ordem_id else None,
+                    cursor_provider=driver.cursor_pos,
+                    override_threshold_px=int(acao.get("override_threshold_px") or 35),
+                )
+                engine = ReactiveControlEngine(
+                    streamer,
+                    driver,
+                    tracker=tracker,
+                    safety_guard=guard,
+                    target_fps=fps,
+                    gain=float(acao.get("gain") or 0.65),
+                    deadzone_px=float(acao.get("deadzone_px") or 2.0),
+                )
+                stats = engine.run(
+                    roi=roi,
+                    duration_s=duracao_s,
+                    hold_key=str(hold_tecla) if hold_tecla else None,
+                )
+            return (
+                "reactive_watch",
+                f"stop={stats.stop_reason}, frames={stats.frames_processed}, "
+                f"fps={stats.effective_fps:.1f}, alvos={stats.targets_detected}, "
+                f"moves={stats.moves_issued}, llm_fast_loop={stats.llm_calls_in_fast_loop}",
+            )
+
         if tipo == "screenshot":
             caminho = self._capturar("passo")
             itens, aviso = self._ocr_com_orcamento(60)
@@ -2264,8 +2417,9 @@ class DesktopJarvis:
 
         raise DesktopError(
             f"Ação desconhecida: {tipo!r}. Use click_text, click_xy, double_click_xy, right_click_xy, "
-            "hover_xy, draw_path, type, hotkey, press, fullscreen, scroll, drag, open_app, close_app, "
-            "navigate, focus_window, lock_workstation, wait, ocr, screenshot, objetivo_concluido ou done."
+            "hover_xy, draw_path, type, hotkey, press, fullscreen, scroll, drag, open_app, launch_app_fast, "
+            "close_app, navigate, focus_window, mouse_relative, key_hold, reactive_watch, lock_workstation, "
+            "wait, ocr, screenshot, objetivo_concluido ou done."
         )
 
     # -- seleção de resultado de vídeo -------------------------------------

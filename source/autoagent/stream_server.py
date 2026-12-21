@@ -410,6 +410,75 @@ class ScreenStreamer:
                 "telemetry": self._telemetry.to_dict(),
             }
 
+    def grab_raw_frame(
+        self,
+        roi: Mapping[str, int] | tuple[int, int, int, int] | None = None,
+        *,
+        monitor_index: int | None = None,
+    ) -> tuple[Any, int, int, dict[str, int]]:
+        """Captura um quadro RGB bruto (sem compressão JPEG/WebP) para loops reativos.
+
+        Reutiliza o backend ativo (``dxcam`` com fallback automático para ``mss``).
+        Quando ``roi`` é informado — ``(left, top, width, height)`` ou
+        ``{"left", "top", "width", "height"}`` — recorta o retângulo aos limites
+        do monitor alvo para minimizar latência.
+        """
+        t0 = time.perf_counter()
+        with self._lock:
+            mon_idx = self.monitor_index if monitor_index is None else max(0, int(monitor_index))
+
+        geom = self.get_geometry()
+        base = geom.monitor_rect(mon_idx)
+        base_left = int(base["left"])
+        base_top = int(base["top"])
+        base_w = max(1, int(base["width"]))
+        base_h = max(1, int(base["height"]))
+
+        if roi is None:
+            rect = {"left": base_left, "top": base_top, "width": base_w, "height": base_h}
+        else:
+            if isinstance(roi, Mapping):
+                rx = int(roi.get("left", roi.get("x", base_left)))
+                ry = int(roi.get("top", roi.get("y", base_top)))
+                rw = int(roi.get("width", roi.get("w", base_w)))
+                rh = int(roi.get("height", roi.get("h", base_h)))
+            else:
+                rx, ry, rw, rh = (int(v) for v in roi)
+            left = max(base_left, min(rx, base_left + base_w - 1))
+            top = max(base_top, min(ry, base_top + base_h - 1))
+            right = max(left + 1, min(rx + max(1, rw), base_left + base_w))
+            bottom = max(top + 1, min(ry + max(1, rh), base_top + base_h))
+            rect = {
+                "left": left,
+                "top": top,
+                "width": right - left,
+                "height": bottom - top,
+            }
+
+        if self._capture_fn is not None:
+            raw_frame, raw_w, raw_h = self._capture_fn(rect)
+        else:
+            backend = self._select_backend(mon_idx)
+            try:
+                raw_frame, raw_w, raw_h = backend.grab_rgb(rect)
+            except Exception as exc:
+                if getattr(backend, "name", "") == "dxcam":
+                    log.warning("Falha no dxcam (%s), alternando para mss.", exc)
+                    with self._lock:
+                        backend.close()
+                        self._backend = _MssCaptureBackend()
+                        self._backend_name = "mss"
+                        backend = self._backend
+                    raw_frame, raw_w, raw_h = backend.grab_rgb(rect)
+                else:
+                    raise
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        with self._lock:
+            self.frames_captured += 1
+            self._last_capture_ms = elapsed_ms
+        return raw_frame, int(raw_w), int(raw_h), rect
+
     def capture_frame_if_changed(self, *, force: bool = False) -> tuple[bytes | None, dict[str, Any]]:
         """Captura um quadro do monitor ativo e pula se for idêntico ao anterior.
 

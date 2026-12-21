@@ -30,7 +30,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import Config
+from .events import get_event_bus
 from .logging_setup import get_logger
+from .model_orchestrator import (
+    AllModelsExhaustedError,
+    MultiModelOrchestrator,
+    QuotaLedger,
+    classify_llm_error,
+    sanitize_error_message,
+)
 
 log = get_logger("llm")
 
@@ -49,6 +57,10 @@ class LLMTimeout(LLMError):
     """A chamada ao modelo excedeu o prazo da tarefa."""
 
     status = "TIMEOUT"
+
+
+class LLMAllModelsExhaustedError(LLMError, AllModelsExhaustedError):
+    """Todos os modelos configurados (nuvem + local) falharam ou estão sem cota."""
 
 
 @dataclass(slots=True)
@@ -351,13 +363,86 @@ def degradar_mensagens_para_texto(
 class LLMClient:
     """Fachada unificada e multimodal para os modelos configurados no ``.env``."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, quota_ledger: QuotaLedger | None = None) -> None:
         self.config = config
         self._clients: dict[str, Any] = {}
         self._gemini_client: Any = None
         self._ollama_ok: bool | None = None
         self._ollama_checked_at = 0.0
         self._ollama_models: list[str] | None = None
+        state_dir = getattr(config, "state_dir", None)
+        ledger_path = (Path(state_dir) / "model_quotas.json") if state_dir is not None else None
+        self.quota_ledger = quota_ledger if quota_ledger is not None else QuotaLedger(ledger_path)
+        self.orchestrator = MultiModelOrchestrator(
+            self.quota_ledger,
+            provider_lookup=self._provider_for_key,
+            event_emitter=lambda frm, to, kind, retry_s, reason: get_event_bus().emit_model_failover(
+                from_model=frm,
+                to_model=to,
+                error_kind=kind,
+                retry_after_s=retry_s,
+                reason=reason,
+            ),
+        )
+
+    def _provider_for_key(self, chave: str) -> str:
+        try:
+            return self.route(chave).provider
+        except Exception:  # noqa: BLE001
+            return "unknown"
+
+    def candidate_chain(self, capability: Capability, preferred_model: str = "") -> list[str]:
+        """Retorna cadeia ordenada de modelos configurados (nuvem + local) para failover."""
+        cfg = self.config
+        ordem: list[str] = []
+        pref = (preferred_model or "").strip().lower()
+        if pref and pref != "auto":
+            ordem.append(pref)
+
+        if capability == "vision":
+            if self.gemini_configured():
+                ordem.append("gemini-flash")
+            if self.openai_configured():
+                ordem.append("vision-cloud")
+            if cfg.llm_fallback_local and self._ollama_tem_modelo(cfg.model_vision_local):
+                ordem.append("vision-local")
+        elif capability == "coder":
+            if self.deepseek_configured():
+                ordem.extend(["deepseek-reasoner", "deepseek-api"])
+            if self.gemini_configured():
+                ordem.extend(["gemini-pro", "gemini-flash"])
+            if self.openai_configured():
+                ordem.append("vision-cloud")
+            if cfg.llm_fallback_local and self.ollama_available():
+                ordem.append("deepseek-local")
+        elif capability == "fast_text":
+            if cfg.llm_fallback_local and self.ollama_available():
+                ordem.append("gemma4-local")
+            if self.gemini_configured():
+                ordem.append("gemini-flash")
+            if self.deepseek_configured():
+                ordem.append("deepseek-api")
+            if self.openai_configured():
+                ordem.append("vision-cloud")
+        else:
+            if self.deepseek_configured():
+                ordem.append("deepseek-api")
+            if self.gemini_configured():
+                ordem.append("gemini-flash")
+            if self.openai_configured():
+                ordem.append("vision-cloud")
+            if cfg.llm_fallback_local and self.ollama_available():
+                ordem.append("deepseek-local")
+
+        # Deduplica preservando ordem de prioridade
+        uniq: list[str] = []
+        for k in ordem:
+            if k not in uniq:
+                uniq.append(k)
+        return uniq
+
+    def quotas_status(self) -> dict[str, dict[str, Any]]:
+        return self.quota_ledger.snapshot()
 
     # -- saúde / capacidades ------------------------------------------------
 
@@ -526,6 +611,7 @@ class LLMClient:
                 "gemini-pro": self.config.model_gemini_reasoning,
                 "vision-cloud": self.config.model_vision_cloud,
             },
+            "quotas": self.quotas_status(),
         }
 
     # -- execução -----------------------------------------------------------
@@ -713,164 +799,160 @@ class LLMClient:
         se o provedor recusar, tenta novamente sem o parâmetro.
         """
         tem_imagem = mensagens_tem_imagem(messages)
+        capability: Capability = "vision" if tem_imagem else "planner"
         chave_pedida = (chave or self.config.default_model).strip().lower()
         if chave_pedida == "auto":
-            chave_pedida = self.select_route("vision" if tem_imagem else "planner")
+            chave_pedida = self.select_route(capability)
 
-        route = self.route(chave_pedida)
-        if route.provider == "ollama" and not self.ollama_available():
-            route = self._resolver_fallback_ollama_offline(route, tem_imagem)
+        # Monta cadeia completa de failover respeitando rota explícita primeiro.
+        candidates = self.candidate_chain(capability, preferred_model=chave_pedida)
+        if not candidates:
+            candidates = [chave_pedida]
 
-        mensagens_envio: Sequence[Mapping[str, Any]] = messages
-        motivo_degradacao = ""
-        if tem_imagem and not route.supports_vision:
-            mensagens_envio, _ = degradar_mensagens_para_texto(messages, ocr_fallback=ocr_fallback)
-            motivo_degradacao = f"visao degradada para texto em '{route.chave}'"
-            log.warning(
-                "Modelo '%s' não aceita imagem; degradando chamada visual para texto + OCR.",
-                route.chave,
-            )
+        tentativas_por_rota = max(1, self.config.llm_max_retries)
+        ultimo_erro_geral: Exception | None = None
+        route_inicial = self.route(chave_pedida)
 
-        openai_msgs = (
-            converter_para_openai(mensagens_envio)
-            if route.provider != "gemini"
-            else []
-        )
-        kwargs: dict[str, Any] = {}
-        client: Any = None
-        if route.provider != "gemini":
-            client = self._client_for(route)
-            kwargs = {
-                "model": route.model,
-                "messages": openai_msgs,
-                "temperature": route.temperature if temperature is None else temperature,
-            }
-            if max_tokens:
-                kwargs["max_tokens"] = max_tokens
-            if response_json:
-                kwargs["response_format"] = {"type": "json_object"}
+        def _invoke_single(model_key: str) -> str:
+            nonlocal ultimo_erro_geral
+            route = self.route(model_key)
+            if route.provider == "ollama" and not self.ollama_available():
+                route = self._resolver_fallback_ollama_offline(route, tem_imagem)
 
-        ultimo_erro: Exception | None = None
-        tentativas = max(1, self.config.llm_max_retries)
-        for tentativa in range(1, tentativas + 1):
-            if deadline is not None and time.monotonic() >= deadline:
-                raise LLMTimeout("Prazo da tarefa esgotado antes da chamada ao modelo.")
-            try:
-                if route.provider == "gemini":
-                    conteudo, uso = self._chamar_gemini(
-                        route,
-                        mensagens_envio,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        response_json=response_json,
-                    )
-                else:
-                    cliente = client
-                    if deadline is not None:
-                        restante = max(
-                            1.0,
-                            min(float(self.config.llm_timeout_s), deadline - time.monotonic()),
-                        )
-                        try:
-                            cliente = client.with_options(timeout=restante)
-                        except AttributeError:
-                            cliente = client
-                    resposta = cliente.chat.completions.create(**kwargs)
-                    conteudo = (resposta.choices[0].message.content or "").strip()
-                    uso = getattr(resposta, "usage", None)
-
-                if not conteudo:
-                    raise LLMError("Resposta vazia do modelo.")
-                log.debug(
-                    "LLM ok | modelo=%s | tentativa=%d | chars=%d",
+            mensagens_envio: Sequence[Mapping[str, Any]] = messages
+            motivo_degradacao = ""
+            if tem_imagem and not route.supports_vision:
+                mensagens_envio, _ = degradar_mensagens_para_texto(messages, ocr_fallback=ocr_fallback)
+                motivo_degradacao = f"visao degradada para texto em '{route.chave}'"
+                log.warning(
+                    "Modelo '%s' não aceita imagem; degradando chamada visual para texto + OCR.",
                     route.chave,
-                    tentativa,
-                    len(conteudo),
                 )
-                self._registrar_telemetria(
-                    mensagens_envio,
-                    conteudo,
-                    route,
-                    uso,
-                    motivo_extra=motivo_degradacao,
-                )
-                return conteudo
-            except Exception as exc:  # noqa: BLE001
-                ultimo_erro = exc
-                texto = str(exc)
-                if response_json and "response_format" in texto and "response_format" in kwargs:
-                    kwargs.pop("response_format", None)
-                    log.warning("Provedor recusou response_format; repetindo como texto.")
-                    continue
-                if any(
-                    m in texto.lower()
-                    for m in (
-                        "invalid api key",
-                        "api_key_invalid",
-                        "authentication",
-                        "401",
-                        "403",
-                        "404",
-                        "not_found",
-                        "not found",
-                        "model_not_found",
-                        "is no longer available",
-                        "does not exist",
-                        "insufficient balance",
-                    )
-                ):
-                    break
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise LLMTimeout("Prazo da tarefa esgotado durante a chamada ao modelo.") from exc
-                if tentativa < tentativas:
-                    espera = min(2 ** tentativa, 10)
-                    if deadline is not None:
-                        espera = min(espera, max(0.0, deadline - time.monotonic()))
-                    log.warning(
-                        "Falha no LLM (%s/%s) modelo=%s: %s — retry em %ss",
-                        tentativa,
-                        tentativas,
-                        route.chave,
-                        texto[:200],
-                        espera,
-                    )
-                    time.sleep(espera)
 
-        if route.provider != "ollama" and self.config.llm_fallback_local and self.ollama_available():
-            fallback_chave = (
-                "vision-local"
-                if (tem_imagem and self._ollama_tem_modelo(self.config.model_vision_local))
-                else "deepseek-local"
+            openai_msgs = (
+                converter_para_openai(mensagens_envio)
+                if route.provider != "gemini"
+                else []
             )
-            log.warning(
-                "Nuvem falhou em '%s' (%s); degradando para '%s'.",
-                route.chave,
-                str(ultimo_erro)[:160],
-                fallback_chave,
+            kwargs: dict[str, Any] = {}
+            client: Any = None
+            if route.provider != "gemini":
+                client = self._client_for(route)
+                kwargs = {
+                    "model": route.model,
+                    "messages": openai_msgs,
+                    "temperature": route.temperature if temperature is None else temperature,
+                }
+                if max_tokens:
+                    kwargs["max_tokens"] = max_tokens
+                if response_json:
+                    kwargs["response_format"] = {"type": "json_object"}
+
+            ultimo_erro: Exception | None = None
+            for tentativa in range(1, tentativas_por_rota + 1):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise LLMTimeout("Prazo da tarefa esgotado antes da chamada ao modelo.")
+                try:
+                    if route.provider == "gemini":
+                        conteudo, uso = self._chamar_gemini(
+                            route,
+                            mensagens_envio,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            response_json=response_json,
+                        )
+                    else:
+                        cliente = client
+                        if deadline is not None:
+                            restante = max(
+                                1.0,
+                                min(float(self.config.llm_timeout_s), deadline - time.monotonic()),
+                            )
+                            try:
+                                cliente = client.with_options(timeout=restante)
+                            except AttributeError:
+                                cliente = client
+                        resposta = cliente.chat.completions.create(**kwargs)
+                        conteudo = (resposta.choices[0].message.content or "").strip()
+                        uso = getattr(resposta, "usage", None)
+
+                    if not conteudo:
+                        raise LLMError("Resposta vazia do modelo.")
+                    log.debug(
+                        "LLM ok | modelo=%s | tentativa=%d | chars=%d",
+                        route.chave,
+                        tentativa,
+                        len(conteudo),
+                    )
+                    self._registrar_telemetria(
+                        mensagens_envio,
+                        conteudo,
+                        route,
+                        uso,
+                        motivo_extra=motivo_degradacao,
+                    )
+                    return conteudo
+                except Exception as exc:  # noqa: BLE001
+                    ultimo_erro = exc
+                    ultimo_erro_geral = exc
+                    texto = str(exc)
+                    if response_json and "response_format" in texto and "response_format" in kwargs:
+                        kwargs.pop("response_format", None)
+                        log.warning("Provedor recusou response_format; repetindo como texto.")
+                        continue
+                    err_kind = classify_llm_error(exc)
+                    # Em 429/cota/auth/model_not_found, falha rápido nesta rota para saltar imediatamente no failover!
+                    if err_kind in {"rate_limit", "quota_exhausted", "auth", "model_not_found"}:
+                        break
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise LLMTimeout("Prazo da tarefa esgotado durante a chamada ao modelo.") from exc
+                    if tentativa < tentativas_por_rota:
+                        espera = min(2 ** tentativa, 10)
+                        if deadline is not None:
+                            espera = min(espera, max(0.0, deadline - time.monotonic()))
+                        log.warning(
+                            "Falha no LLM (%s/%s) modelo=%s: %s — retry em %ss",
+                            tentativa,
+                            tentativas_por_rota,
+                            route.chave,
+                            sanitize_error_message(texto, max_len=200),
+                            espera,
+                        )
+                        time.sleep(espera)
+
+            assert ultimo_erro is not None
+            raise ultimo_erro
+
+        try:
+            resposta, used_key, failovers = self.orchestrator.execute_with_failover(
+                capability,
+                chave_pedida,
+                _invoke_single,
+                candidates=candidates,
+                token_estimator=lambda txt: max(1, len(str(txt)) // 4),
             )
-            try:
-                resposta = self.chat(
-                    messages,
-                    chave=fallback_chave,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    response_json=response_json,
-                    deadline=deadline,
-                    ocr_fallback=ocr_fallback,
-                )
+            if failovers:
                 try:
                     from .token_optimizer import obter_telemetria
 
                     motivos = obter_telemetria().motivos
-                    if "fallback nuvem -> local" not in motivos:
-                        motivos.append("fallback nuvem -> local")
+                    tag = f"failover {chave_pedida} -> {used_key}"
+                    if tag not in motivos:
+                        motivos.append(tag)
                 except Exception:  # noqa: BLE001
                     pass
-                return resposta
-            except LLMError:
-                log.error("Fallback local também falhou.")
-
-        raise LLMError(f"Falha ao chamar '{route.chave}' ({route.model}): {ultimo_erro}")
+            return str(resposta)
+        except AllModelsExhaustedError as exc:
+            if len(candidates) == 1 and ultimo_erro_geral is not None:
+                raise LLMError(
+                    f"Falha ao chamar '{route_inicial.chave}' ({route_inicial.model}): "
+                    f"{sanitize_error_message(ultimo_erro_geral)}"
+                ) from exc
+            raise LLMAllModelsExhaustedError(
+                str(exc),
+                attempts=exc.attempts,
+                next_reset_in_s=exc.next_reset_in_s,
+            ) from exc
 
     # -- conveniências ------------------------------------------------------
 
@@ -939,6 +1021,77 @@ class LLMClient:
             instrucao, sistema=sistema, chave=chave, max_tokens=max_tokens, deadline=deadline
         )
         return extract_json(texto)
+
+    def stream_text(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        chave: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        deadline: float | None = None,
+        chunk_chars: int = 24,
+    ):
+        """Gera deltas progressivos de texto (``stream=True`` quando suportado).
+
+        Se o provedor ou mock não suportar streaming nativo, faz fallback para
+        ``self.chat(...)`` e emite em pedaços de ``chunk_chars``.
+        """
+        chave_pedida = (chave or self.config.default_model).strip().lower()
+        if chave_pedida == "auto":
+            chave_pedida = self.select_route("planner")
+        route = self.route(chave_pedida)
+
+        if route.provider != "gemini":
+            try:
+                client = self._client_for(route)
+                kwargs: dict[str, Any] = {
+                    "model": route.model,
+                    "messages": converter_para_openai(messages),
+                    "temperature": route.temperature if temperature is None else temperature,
+                    "stream": True,
+                }
+                if max_tokens:
+                    kwargs["max_tokens"] = max_tokens
+                stream = client.chat.completions.create(**kwargs)
+                yielded = False
+                for part in stream:
+                    choices = getattr(part, "choices", None) or []
+                    if not choices:
+                        continue
+                    delta_obj = getattr(choices[0], "delta", None)
+                    piece = getattr(delta_obj, "content", None) if delta_obj is not None else None
+                    if piece:
+                        yielded = True
+                        yield str(piece)
+                if yielded:
+                    return
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Streaming nativo indisponível em '%s' (%s); usando fallback chunked.", route.chave, exc)
+
+        completo = self.chat(
+            messages,
+            chave=chave_pedida,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            deadline=deadline,
+        )
+        step = max(8, int(chunk_chars))
+        for i in range(0, len(completo), step):
+            yield completo[i : i + step]
+
+    def prewarm_async(self) -> None:
+        """Aquece probe do Ollama em thread daemon sem bloquear o startup."""
+        import threading
+
+        def _warm() -> None:
+            try:
+                self.ollama_available(ttl_s=30.0)
+            except Exception:  # noqa: BLE001
+                pass
+
+        t = threading.Thread(target=_warm, daemon=True, name="climo-llm-prewarm")
+        t.start()
 
 
 # --------------------------------------------------------------------------- #

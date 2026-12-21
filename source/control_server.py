@@ -43,6 +43,7 @@ from autoagent.events import (
     engine_label_for_tipo,
     get_event_bus,
 )
+from autoagent.fast_router import FastIntentRouter, FastRouteMatch
 from autoagent.llm import LLMClient, LLMError
 from autoagent.logging_setup import get_logger, setup_logging
 from autoagent.queue import QueueProcessor
@@ -781,6 +782,7 @@ class ControlPlaneService:
         self.config.ensure_dirs()
         self.bus = event_bus or get_event_bus()
         self.llm = llm_client or LLMClient(config)
+        self.fast_router = FastIntentRouter()
         self.queue_processor = QueueProcessor(config, executor=executor)
         self.reporter = self.queue_processor.reporter
         self.streamer = streamer or ScreenStreamer(config)
@@ -825,10 +827,28 @@ class ControlPlaneService:
                 som_boxes=[],
             )
 
+    def start_prewarm(self) -> None:
+        """Aquece índice de apps e probe Ollama em background sem bloquear startup."""
+        def _warm() -> None:
+            try:
+                from autoagent.app_launcher import get_app_launcher
+
+                get_app_launcher().build_index()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if hasattr(self.llm, "prewarm_async"):
+                    self.llm.prewarm_async()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_warm, daemon=True, name="climo-prewarm").start()
+
     def start_worker(self) -> None:
         if self._worker_thread is not None and self._worker_thread.is_alive():
             return
         self._stop_event.clear()
+        self.start_prewarm()
 
         def _loop() -> None:
             while not self._stop_event.is_set():
@@ -1227,6 +1247,14 @@ class ControlPlaneService:
         if mod not in MODELOS:
             mod = self.config.default_model if self.config.default_model in MODELOS else "auto"
 
+        # DIA 4: Fast-path ampliado + cache LRU+TTL em memória (< 10 ms / < 5 ms)
+        fast_hit = self.fast_router.resolve(mensagem, modelo=mod)
+        if fast_hit is not None:
+            if fast_hit.kind == "conversation":
+                return fast_hit.response_text, None, fast_hit.explanation
+            if fast_hit.kind == "order" and isinstance(fast_hit.order_dict, dict):
+                return None, fast_hit.order_dict, fast_hit.explanation
+
         tem_llm = False
         try:
             tem_llm = bool(self.llm.cloud_configured() or self.llm.ollama_available())
@@ -1297,39 +1325,41 @@ class ControlPlaneService:
             mod = self.config.default_model if self.config.default_model in MODELOS else "auto"
         return _nlp_para_ordem_deterministica(mensagem, modelo=mod)[0], (resposta or "Conversa detectada.")
 
-    def handle_chat(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
-        mensagem = str(
-            payload.get("message")
-            or payload.get("mensagem")
-            or payload.get("prompt")
-            or ""
-        ).strip()
-        raw_cid = str(payload.get("conversation_id") or "default").strip() or "default"
-        try:
-            conversation_id = validar_conversation_id(raw_cid)
-        except ValueError as exc:
-            return 400, {"erro": str(exc)}
-        modelo = str(payload.get("modelo") or self.config.default_model or "auto").strip().lower()
-        confirmar = bool(payload.get("confirmar", False))
-        pending_order = payload.get("pending_order")
-        dispatch_override = payload.get("executar_agora")
+    def _finalize_chat_response(
+        self,
+        *,
+        mensagem: str,
+        conversation_id: str,
+        modelo: str,
+        confirmar: bool,
+        pending_order: Any,
+        dispatch_override: Any,
+        history: list[dict[str, Any]],
+        assistant_id: str | None = None,
+        emit_stream: bool = False,
+        ack_ms: float | None = None,
+        t0: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        started_t = t0 if t0 is not None else time.perf_counter()
+        first_token_ms: float | None = None
+        msg_id = assistant_id or _novo_id("msg")
 
-        if not mensagem and not isinstance(pending_order, Mapping):
-            return 400, {"erro": "Informe uma mensagem em linguagem natural."}
-
-        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-        history = self.get_conversations(conversation_id)
-
-        if mensagem:
-            self._append_message(
-                {
-                    "id": _novo_id("msg"),
-                    "conversation_id": conversation_id,
-                    "role": "user",
-                    "text": mensagem,
-                    "timestamp": now_iso,
-                }
-            )
+        def _emit_chunks(texto_completo: str) -> None:
+            nonlocal first_token_ms
+            if not emit_stream or not texto_completo:
+                return
+            step = 28
+            for idx, pos in enumerate(range(0, len(texto_completo), step)):
+                chunk = texto_completo[pos : pos + step]
+                if first_token_ms is None:
+                    first_token_ms = (time.perf_counter() - started_t) * 1000.0
+                self.bus.emit_chat_delta(
+                    conversation_id=conversation_id,
+                    message_id=msg_id,
+                    delta=chunk,
+                    index=idx,
+                    first_token_ms=first_token_ms,
+                )
 
         if isinstance(pending_order, Mapping):
             ordem_dict = dict(pending_order)
@@ -1344,8 +1374,20 @@ class ControlPlaneService:
             )
             if resposta_conversa is not None or ordem_cand is None:
                 texto_resp = resposta_conversa or "Como posso ajudar você hoje?"
+                # Cacheia respostas rápidas de conversa que vieram do LLM para acelerar repetições
+                if len(mensagem) <= 180 and _classificar_conversa_deterministica(mensagem) is None:
+                    self.fast_router.remember(
+                        mensagem,
+                        modelo,
+                        FastRouteMatch(
+                            kind="conversation",
+                            response_text=texto_resp,
+                            explanation="Resposta reutilizada do cache em memória.",
+                        ),
+                    )
+                _emit_chunks(texto_resp)
                 assist_msg = {
-                    "id": _novo_id("msg"),
+                    "id": msg_id,
                     "conversation_id": conversation_id,
                     "role": "assistant",
                     "text": texto_resp,
@@ -1355,6 +1397,15 @@ class ControlPlaneService:
                     "modelo": modelo if modelo in MODELOS else self.config.default_model,
                 }
                 self._append_message(assist_msg)
+                total_ms = (time.perf_counter() - started_t) * 1000.0
+                if emit_stream:
+                    self.bus.emit_chat_completed(
+                        conversation_id=conversation_id,
+                        message=assist_msg,
+                        ack_ms=ack_ms,
+                        first_token_ms=first_token_ms,
+                        total_ms=total_ms,
+                    )
                 return 200, {
                     "ok": True,
                     "conversational": True,
@@ -1366,7 +1417,7 @@ class ControlPlaneService:
             ordem_validada = Order.parse(ordem_dict)
         except OrderValidationError as exc:
             err_msg = {
-                "id": _novo_id("msg"),
+                "id": msg_id,
                 "conversation_id": conversation_id,
                 "role": "assistant",
                 "text": "Não consegui estruturar uma ordem válida: " + "; ".join(exc.erros),
@@ -1374,15 +1425,24 @@ class ControlPlaneService:
                 "error": True,
             }
             self._append_message(err_msg)
+            if emit_stream:
+                self.bus.emit_chat_completed(
+                    conversation_id=conversation_id,
+                    message=err_msg,
+                    ack_ms=ack_ms,
+                    total_ms=(time.perf_counter() - started_t) * 1000.0,
+                )
             return 422, {"ok": False, "erro": "ordem inválida", "problemas": exc.erros, "message": err_msg}
 
         destrutiva, motivo_destrutivo = detectar_acao_destrutiva(ordem_dict, user_text=mensagem)
         if destrutiva and not confirmar:
+            texto_conf = f"Confirmação necessária antes de executar: {motivo_destrutivo}"
+            _emit_chunks(texto_conf)
             assist_msg = {
-                "id": _novo_id("msg"),
+                "id": msg_id,
                 "conversation_id": conversation_id,
                 "role": "assistant",
-                "text": f"Confirmação necessária antes de executar: {motivo_destrutivo}",
+                "text": texto_conf,
                 "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "confirmation_required": True,
                 "confirmation_reason": motivo_destrutivo,
@@ -1392,6 +1452,15 @@ class ControlPlaneService:
                 "modelo": ordem_validada.modelo,
             }
             self._append_message(assist_msg)
+            if emit_stream:
+                self.bus.emit_chat_completed(
+                    conversation_id=conversation_id,
+                    message=assist_msg,
+                    ack_ms=ack_ms,
+                    first_token_ms=first_token_ms,
+                    total_ms=(time.perf_counter() - started_t) * 1000.0,
+                    requires_confirmation=True,
+                )
             return 200, {
                 "ok": True,
                 "requires_confirmation": True,
@@ -1415,8 +1484,9 @@ class ControlPlaneService:
                 source="chat",
             )
 
+        _emit_chunks(explicacao)
         assist_msg = {
-            "id": _novo_id("msg"),
+            "id": msg_id,
             "conversation_id": conversation_id,
             "role": "assistant",
             "text": explicacao,
@@ -1429,6 +1499,15 @@ class ControlPlaneService:
             "status": "NA_FILA",
         }
         self._append_message(assist_msg)
+        if emit_stream:
+            self.bus.emit_chat_completed(
+                conversation_id=conversation_id,
+                message=assist_msg,
+                ack_ms=ack_ms,
+                first_token_ms=first_token_ms,
+                total_ms=(time.perf_counter() - started_t) * 1000.0,
+                task_id=ordem.id,
+            )
         return 200, {
             "ok": True,
             "requires_confirmation": False,
@@ -1439,6 +1518,106 @@ class ControlPlaneService:
             "arquivo": destino.name,
             "message": assist_msg,
         }
+
+    def handle_chat(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        async_ack: bool | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        t0 = time.perf_counter()
+        mensagem = str(
+            payload.get("message")
+            or payload.get("mensagem")
+            or payload.get("prompt")
+            or ""
+        ).strip()
+        raw_cid = str(payload.get("conversation_id") or "default").strip() or "default"
+        try:
+            conversation_id = validar_conversation_id(raw_cid)
+        except ValueError as exc:
+            return 400, {"erro": str(exc)}
+        modelo = str(payload.get("modelo") or self.config.default_model or "auto").strip().lower()
+        confirmar = bool(payload.get("confirmar", False))
+        pending_order = payload.get("pending_order")
+        dispatch_override = payload.get("executar_agora")
+        use_async = bool(payload.get("async_ack", False)) if async_ack is None else bool(async_ack)
+
+        if not mensagem and not isinstance(pending_order, Mapping):
+            return 400, {"erro": "Informe uma mensagem em linguagem natural."}
+
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        history = self.get_conversations(conversation_id)
+        user_msg: dict[str, Any] | None = None
+
+        if mensagem:
+            user_msg = {
+                "id": _novo_id("msg"),
+                "conversation_id": conversation_id,
+                "role": "user",
+                "text": mensagem,
+                "timestamp": now_iso,
+            }
+            self._append_message(user_msg)
+
+        if use_async and not isinstance(pending_order, Mapping):
+            pending_id = _novo_id("msg")
+            ack_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+            def _bg_process() -> None:
+                try:
+                    self._finalize_chat_response(
+                        mensagem=mensagem,
+                        conversation_id=conversation_id,
+                        modelo=modelo,
+                        confirmar=confirmar,
+                        pending_order=pending_order,
+                        dispatch_override=dispatch_override,
+                        history=history,
+                        assistant_id=pending_id,
+                        emit_stream=True,
+                        ack_ms=ack_ms,
+                        t0=t0,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("Processamento assíncrono de chat falhou")
+                    err_msg = {
+                        "id": pending_id,
+                        "conversation_id": conversation_id,
+                        "role": "assistant",
+                        "text": f"Erro ao processar sua mensagem: {str(exc)[:180]}",
+                        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "error": True,
+                    }
+                    self._append_message(err_msg)
+                    self.bus.emit_chat_completed(
+                        conversation_id=conversation_id,
+                        message=err_msg,
+                        ack_ms=ack_ms,
+                        total_ms=(time.perf_counter() - t0) * 1000.0,
+                    )
+
+            threading.Thread(target=_bg_process, daemon=True, name="climo-chat-async").start()
+            return 202, {
+                "ok": True,
+                "accepted": True,
+                "async_ack": True,
+                "conversation_id": conversation_id,
+                "pending_assistant_id": pending_id,
+                "user_message": user_msg,
+                "ack_ms": ack_ms,
+            }
+
+        return self._finalize_chat_response(
+            mensagem=mensagem,
+            conversation_id=conversation_id,
+            modelo=modelo,
+            confirmar=confirmar,
+            pending_order=pending_order,
+            dispatch_override=dispatch_override,
+            history=history,
+            t0=t0,
+        )
 
     # -- Tarefas & Telemetria -----------------------------------------------
 
@@ -1595,6 +1774,8 @@ class ControlPlaneService:
         info = self.llm.describe()
         info["default_model"] = self.config.default_model
         info["available_choices"] = list(MODELOS)
+        if "quotas" not in info and hasattr(self.llm, "quotas_status"):
+            info["quotas"] = self.llm.quotas_status()
         return info
 
     @staticmethod
@@ -2209,11 +2390,20 @@ def create_app(
         return {"conversation_id": cid, "messages": svc.get_conversations(cid)}
 
     @app.post("/api/chat", dependencies=[Depends(require_auth)])
-    async def api_post_chat(request: Request):
+    async def api_post_chat(
+        request: Request,
+        sync: bool | None = Query(default=None),
+        async_ack: bool | None = Query(default=None, alias="async"),
+    ):
         body = await request.json()
         if not isinstance(body, dict):
             return JSONResponse(status_code=400, content={"erro": "Payload JSON inválido."})
-        code, data = svc.handle_chat(body)
+        modo_async: bool | None = None
+        if sync is True:
+            modo_async = False
+        elif async_ack is True:
+            modo_async = True
+        code, data = svc.handle_chat(body, async_ack=modo_async)
         return JSONResponse(status_code=code, content=data)
 
     # -- Tarefas & Cancelamento ---------------------------------------------
@@ -3110,7 +3300,13 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 self._send_json(400, {"erro": "Payload JSON inválido."})
                 return
-            code, data = self.service.handle_chat(payload)
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            modo_async: bool | None = None
+            if (qs.get("sync") or [""])[0].lower() in {"1", "true", "yes"}:
+                modo_async = False
+            elif (qs.get("async") or [""])[0].lower() in {"1", "true", "yes"}:
+                modo_async = True
+            code, data = self.service.handle_chat(payload, async_ack=modo_async)
             self._send_json(code, data)
             return
 

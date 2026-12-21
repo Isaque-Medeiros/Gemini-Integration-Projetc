@@ -428,6 +428,71 @@ class EventBus:
         }
         return self.publish("screen.shield_changed", clean)
 
+    def emit_model_failover(
+        self,
+        *,
+        from_model: str,
+        to_model: str,
+        error_kind: str,
+        retry_after_s: float | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        return self.publish(
+            "model.failover",
+            {
+                "from_model": str(from_model),
+                "to_model": str(to_model),
+                "error_kind": str(error_kind),
+                "retry_after_s": retry_after_s,
+                "reason": str(reason)[:200],
+            },
+        )
+
+    def emit_chat_delta(
+        self,
+        *,
+        conversation_id: str,
+        message_id: str,
+        delta: str,
+        index: int = 0,
+        first_token_ms: float | None = None,
+    ) -> dict[str, Any]:
+        return self.publish(
+            "chat.delta",
+            {
+                "conversation_id": str(conversation_id),
+                "message_id": str(message_id),
+                "delta": str(delta),
+                "index": int(index),
+                "first_token_ms": round(float(first_token_ms), 2) if first_token_ms is not None else None,
+            },
+        )
+
+    def emit_chat_completed(
+        self,
+        *,
+        conversation_id: str,
+        message: Mapping[str, Any],
+        ack_ms: float | None = None,
+        first_token_ms: float | None = None,
+        total_ms: float | None = None,
+        requires_confirmation: bool = False,
+        task_id: str = "",
+    ) -> dict[str, Any]:
+        return self.publish(
+            "chat.completed",
+            {
+                "conversation_id": str(conversation_id),
+                "message_id": str(message.get("id") or ""),
+                "message": copy.deepcopy(dict(message)),
+                "requires_confirmation": bool(requires_confirmation),
+                "task_id": str(task_id or message.get("task_id") or ""),
+                "ack_ms": round(float(ack_ms), 2) if ack_ms is not None else None,
+                "first_token_ms": round(float(first_token_ms), 2) if first_token_ms is not None else None,
+                "total_ms": round(float(total_ms), 2) if total_ms is not None else None,
+            },
+        )
+
     # -- consultas ----------------------------------------------------------
 
     def recent_events(self, limit: int = 80) -> list[dict[str, Any]]:

@@ -207,10 +207,17 @@ export const controlApi = {
       modelo?: string
       confirmar?: boolean
       pending_order?: Record<string, unknown>
+      async_ack?: boolean
     },
   ) =>
     requestJson<{
       ok: boolean
+      accepted?: boolean
+      async_ack?: boolean
+      pending_assistant_id?: string
+      user_message?: ChatMessage
+      ack_ms?: number
+      conversational?: boolean
       requires_confirmation?: boolean
       confirmation_reason?: string
       task_id?: string

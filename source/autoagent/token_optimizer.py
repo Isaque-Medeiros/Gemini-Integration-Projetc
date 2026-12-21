@@ -217,6 +217,27 @@ def registrar_economia(tokens: int, motivo: str) -> None:
         tel.motivos.append(motivo)
 
 
+def registrar_etapa_multimodelo(
+    etapa: str,
+    modelo: str,
+    tokens_usados: int,
+    tokens_economizados: int = 0,
+) -> None:
+    """Consolida gasto e economia de uma etapa multi-modelo na telemetria atual."""
+    tel = obter_telemetria()
+    if tokens_usados > 0:
+        tel.chamadas += 1
+        tel.tokens_prompt += int(tokens_usados)
+        if "local" in (modelo or "").lower():
+            tel.chamadas_locais += 1
+        tel.modelos[modelo] += 1
+    if tokens_economizados > 0:
+        tel.tokens_economizados += int(tokens_economizados)
+    tag = f"etapa:{etapa}->{modelo}"
+    if tag not in tel.motivos:
+        tel.motivos.append(tag)
+
+
 def formato_telemetria(resumo: dict[str, Any] | None = None) -> str:
     """Linha legível para relatório."""
     dados = resumo or obter_telemetria().resumo()

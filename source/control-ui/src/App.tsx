@@ -239,6 +239,60 @@ export function App() {
         setShield(data as unknown as ShieldState)
         return
       }
+      if (type === 'chat.delta') {
+        const msgId = String(data.message_id || '')
+        const delta = String(data.delta || '')
+        if (!msgId || !delta) return
+        setMessages((prev) => {
+          const idx = prev.findIndex((m) => m.id === msgId)
+          if (idx >= 0) {
+            const next = [...prev]
+            next[idx] = { ...next[idx], text: `${next[idx].text || ''}${delta}` }
+            return next
+          }
+          return [
+            ...prev,
+            {
+              id: msgId,
+              conversation_id: String(data.conversation_id || activeConversationId || 'default'),
+              role: 'assistant',
+              text: delta,
+              timestamp: String(ev.timestamp || new Date().toISOString()),
+              status: 'STREAMING',
+            },
+          ]
+        })
+        return
+      }
+      if (type === 'chat.completed') {
+        const finalMsg = data.message as ChatMessage | undefined
+        const msgId = String(data.message_id || finalMsg?.id || '')
+        if (finalMsg) {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === msgId)
+            if (idx >= 0) {
+              const next = [...prev]
+              next[idx] = finalMsg
+              return next
+            }
+            return [...prev, finalMsg]
+          })
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === (finalMsg.conversation_id || activeConversationId)
+                ? {
+                    ...c,
+                    message_count: c.message_count + 1,
+                    preview: (finalMsg.text || '').slice(0, 80),
+                    updated_at: finalMsg.timestamp,
+                  }
+                : c,
+            ),
+          )
+        }
+        setSendingChat(false)
+        return
+      }
 
       const taskId = String(data.id || '')
       if (!taskId || !type.startsWith('task.')) return
@@ -309,7 +363,7 @@ export function App() {
         return next
       })
     },
-    [token],
+    [token, activeConversationId],
   )
 
   useEffect(() => {
@@ -565,16 +619,79 @@ export function App() {
       }, 450)
       return
     }
+    const cid = activeConversationId || 'default'
+    const optimisticId = `opt-u-${Date.now()}`
+    const nowIso = new Date().toISOString()
+    const optimisticMsg: ChatMessage = {
+      id: optimisticId,
+      conversation_id: cid,
+      role: 'user',
+      text,
+      timestamp: nowIso,
+    }
+    setMessages((prev) => [...prev, optimisticMsg])
+    setConversations((prev) => {
+      const exists = prev.some((c) => c.id === cid)
+      if (!exists) {
+        return [
+          {
+            id: cid,
+            title: text.slice(0, 42) + (text.length > 42 ? '...' : ''),
+            created_at: nowIso,
+            updated_at: nowIso,
+            message_count: 1,
+            preview: text.slice(0, 80),
+          },
+          ...prev,
+        ]
+      }
+      return prev.map((c) =>
+        c.id === cid
+          ? {
+              ...c,
+              message_count: c.message_count + 1,
+              preview: text.slice(0, 80),
+              updated_at: nowIso,
+            }
+          : c,
+      )
+    })
+
     setSendingChat(true)
     try {
-      await controlApi.sendChat(token, {
-        conversation_id: activeConversationId,
+      const res = await controlApi.sendChat(token, {
+        conversation_id: cid,
         message: text,
         modelo: selectedModel,
+        async_ack: wsConnected,
       })
-      await refreshConversationsAndChat(activeConversationId)
-    } finally {
+      if (res.user_message) {
+        setMessages((prev) => prev.map((m) => (m.id === optimisticId ? res.user_message! : m)))
+      }
+      if (res.accepted && res.async_ack) {
+        // Resposta chegará via WS chat.delta / chat.completed (sem round-trip GET redundante)
+        return
+      }
+      if (res.message) {
+        setMessages((prev) => [...prev, res.message!])
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === cid
+              ? {
+                  ...c,
+                  message_count: c.message_count + 1,
+                  preview: (res.message!.text || '').slice(0, 80),
+                  updated_at: res.message!.timestamp,
+                }
+              : c,
+          ),
+        )
+      }
       setSendingChat(false)
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId))
+      setSendingChat(false)
+      throw err
     }
   }
 
