@@ -930,6 +930,7 @@ class LLMClient:
                 _invoke_single,
                 candidates=candidates,
                 token_estimator=lambda txt: max(1, len(str(txt)) // 4),
+                non_failover_exceptions=(LLMTimeout,),
             )
             if failovers:
                 try:

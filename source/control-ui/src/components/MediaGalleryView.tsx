@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { FileText, Film, Image as ImageIcon, RefreshCw, Search } from 'lucide-react'
+import { FileText, Film, Image as ImageIcon, RefreshCw } from 'lucide-react'
 import { mediaUrlWithToken } from '../api'
 import type { MediaArtifact } from '../types'
+import { SmartFilterBar } from './SmartFilterBar'
 
 interface MediaGalleryViewProps {
   token: string
@@ -26,18 +27,37 @@ export function MediaGalleryView({
   onRefresh,
 }: MediaGalleryViewProps) {
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'report'>('all')
+  const [sortBy, setSortBy] = useState<'recent' | 'oldest' | 'largest'>('recent')
   const [query, setQuery] = useState('')
   const [reportText, setReportText] = useState<string>('')
   const [loadingReport, setLoadingReport] = useState(false)
 
+  const counts = useMemo(() => {
+    let image = 0
+    let video = 0
+    let report = 0
+    for (const m of media) {
+      if (m.kind === 'image') image += 1
+      else if (m.kind === 'video') video += 1
+      else if (m.kind === 'report') report += 1
+    }
+    return { all: media.length, image, video, report }
+  }, [media])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return media.filter((m) => {
+    const base = media.filter((m) => {
       if (kindFilter !== 'all' && m.kind !== kindFilter) return false
       if (!q) return true
-      return m.name.toLowerCase().includes(q)
+      return m.name.toLowerCase().includes(q) || m.kind.toLowerCase().includes(q)
     })
-  }, [media, kindFilter, query])
+    return [...base].sort((a, b) => {
+      if (sortBy === 'largest') return (b.size_bytes || 0) - (a.size_bytes || 0)
+      const ta = a.modified_at ? Date.parse(a.modified_at) || 0 : 0
+      const tb = b.modified_at ? Date.parse(b.modified_at) || 0 : 0
+      return sortBy === 'oldest' ? ta - tb : tb - ta
+    })
+  }, [media, kindFilter, query, sortBy])
 
   const active = selectedMedia || filtered[0] || null
 
@@ -78,40 +98,29 @@ export function MediaGalleryView({
             </button>
           </div>
 
-          <div className="relative">
-            <Search className="w-4 h-4 text-[#5A6B85] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filtrar por nome..."
-              className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-xl focus:outline-none focus:border-[#0A5CFF]"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['all', 'Todos'],
-                ['image', 'Prints'],
-                ['video', 'Vídeos MP4'],
-                ['report', 'Relatórios'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setKindFilter(k)}
-                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                  kindFilter === k
-                    ? 'bg-[#0A5CFF] text-white'
-                    : 'bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SmartFilterBar
+            query={query}
+            onQueryChange={setQuery}
+            placeholder="Buscar por nome ou tipo..."
+            activeChip={kindFilter}
+            onChipChange={(v) => setKindFilter(v as typeof kindFilter)}
+            chips={[
+              { value: 'all', label: 'Todos', count: counts.all },
+              { value: 'image', label: 'Prints', count: counts.image },
+              { value: 'video', label: 'Vídeos', count: counts.video },
+              { value: 'report', label: 'Relatórios', count: counts.report },
+            ]}
+            selectLabel="Ordenar mídias"
+            selectValue={sortBy}
+            onSelectChange={(v) => setSortBy(v as typeof sortBy)}
+            selectOptions={[
+              { value: 'recent', label: 'Mais recentes' },
+              { value: 'oldest', label: 'Mais antigos' },
+              { value: 'largest', label: 'Maior tamanho' },
+            ]}
+            resultCount={filtered.length}
+            totalCount={media.length}
+          />
         </div>
 
         <div className="divide-y divide-[#E4EAF3] max-h-[380px] lg:max-h-[540px] overflow-y-auto">
@@ -127,7 +136,7 @@ export function MediaGalleryView({
                   key={item.name}
                   type="button"
                   onClick={() => openItem(item)}
-                  className={`w-full min-h-[60px] text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
+                  className={`w-full min-h-[60px] text-left px-4 py-3 flex items-center gap-3 transition-colors cursor-pointer cv-auto ${
                     isSelected ? 'bg-[#EEF4FF]' : 'hover:bg-[#F8FAFF]'
                   }`}
                 >
@@ -179,6 +188,8 @@ export function MediaGalleryView({
                 <img
                   src={mediaUrlWithToken(active.url, token)}
                   alt={active.name}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full max-h-[520px] object-contain mx-auto"
                 />
               </div>

@@ -1,7 +1,12 @@
 import type {
+  AuthProvidersStatus,
+  AuthSession,
+  AuthUser,
   ChatMessage,
   ClimoTask,
   ControlSettings,
+  GitHubRepo,
+  LinkedRepo,
   MediaArtifact,
   ModelsStatus,
   ShieldState,
@@ -164,3 +169,136 @@ export const DEMO_SKILLS: SkillItem[] = [
     atualizado_em: new Date().toISOString(),
   },
 ]
+
+export const DEMO_AUTH_PROVIDERS: AuthProvidersStatus = {
+  email_verification_enabled: true,
+  smtp_configured: true,
+  redirect_uri: 'https://climo.local/auth/callback',
+  providers: {
+    google: {
+      provider: 'google',
+      label: 'Google / Gmail',
+      configured: true,
+      client_id_env: 'GOOGLE_CLIENT_ID',
+      client_secret_env: 'GOOGLE_CLIENT_SECRET',
+    },
+    microsoft: {
+      provider: 'microsoft',
+      label: 'Microsoft',
+      configured: true,
+      client_id_env: 'MICROSOFT_CLIENT_ID',
+      client_secret_env: 'MICROSOFT_CLIENT_SECRET',
+    },
+    github: {
+      provider: 'github',
+      label: 'GitHub',
+      configured: true,
+      client_id_env: 'GITHUB_CLIENT_ID',
+      client_secret_env: 'GITHUB_CLIENT_SECRET',
+    },
+  },
+}
+
+export const DEMO_USER: AuthUser = {
+  id: 'usr_demo_01',
+  email: 'medeiros@gmail.com',
+  name: 'Isaque Medeiros',
+  avatar_url: '',
+  email_verified: true,
+  has_password: true,
+  role: 'owner',
+  providers: {
+    google: {
+      connected: true,
+      email: 'medeiros@gmail.com',
+      username: 'medeiros@gmail.com',
+      connected_at: new Date(Date.now() - 86_400_000 * 3).toISOString(),
+    },
+    microsoft: { connected: false },
+    github: {
+      connected: true,
+      email: 'medeiros@gmail.com',
+      username: 'isaquemedeiros',
+      connected_at: new Date(Date.now() - 86_400_000 * 2).toISOString(),
+    },
+  },
+  created_at: new Date(Date.now() - 86_400_000 * 10).toISOString(),
+  last_login_at: new Date(Date.now() - 120_000).toISOString(),
+}
+
+export const DEMO_SESSIONS: AuthSession[] = [
+  {
+    id: 'ses_demo_atual',
+    auth_method: 'google',
+    device_label: 'Windows · Chrome',
+    created_at: new Date(Date.now() - 3_600_000 * 2).toISOString(),
+    expires_at: new Date(Date.now() + 86_400_000 * 7).toISOString(),
+    last_seen_at: new Date().toISOString(),
+    current: true,
+  },
+  {
+    id: 'ses_demo_mobile',
+    auth_method: 'email_code',
+    device_label: 'Android · Chrome',
+    created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    expires_at: new Date(Date.now() + 86_400_000 * 6).toISOString(),
+    last_seen_at: new Date(Date.now() - 600_000).toISOString(),
+    current: false,
+  },
+]
+
+export const DEMO_GITHUB_REPOS: GitHubRepo[] = [
+  {
+    owner: 'isaquemedeiros',
+    repo: 'climo-assistant',
+    full_name: 'isaquemedeiros/climo-assistant',
+    description: 'Agente autônomo Climo para Windows, visão computacional e app móvel.',
+    default_branch: 'main',
+    private: false,
+    language: 'Python',
+    html_url: 'https://github.com/isaquemedeiros/climo-assistant',
+    updated_at: new Date(Date.now() - 1_800_000).toISOString(),
+    linked: true,
+  },
+  {
+    owner: 'isaquemedeiros',
+    repo: 'climo-landing',
+    full_name: 'isaquemedeiros/climo-landing',
+    description: 'Site oficial e central de downloads do Climo v3.3.',
+    default_branch: 'main',
+    private: false,
+    language: 'TypeScript',
+    html_url: 'https://github.com/isaquemedeiros/climo-landing',
+    updated_at: new Date(Date.now() - 86_400_000).toISOString(),
+    linked: false,
+  },
+  {
+    owner: 'isaquemedeiros',
+    repo: 'automacoes-pessoais',
+    full_name: 'isaquemedeiros/automacoes-pessoais',
+    description: 'Scripts privados de produtividade e integração diária.',
+    default_branch: 'develop',
+    private: true,
+    language: 'TypeScript',
+    html_url: 'https://github.com/isaquemedeiros/automacoes-pessoais',
+    updated_at: new Date(Date.now() - 86_400_000 * 4).toISOString(),
+    linked: false,
+  },
+]
+
+export const DEMO_LINKED_REPOS: LinkedRepo[] = [
+  {
+    id: 'repo_demo_01',
+    owner: 'isaquemedeiros',
+    repo: 'climo-assistant',
+    full_name: 'isaquemedeiros/climo-assistant',
+    default_branch: 'main',
+    auto_pr: true,
+    private: false,
+    description: 'Agente autônomo Climo para Windows, visão computacional e app móvel.',
+    html_url: 'https://github.com/isaquemedeiros/climo-assistant',
+    linked_at: new Date(Date.now() - 86_400_000).toISOString(),
+    updated_at: new Date(Date.now() - 3_600_000).toISOString(),
+  },
+]
+

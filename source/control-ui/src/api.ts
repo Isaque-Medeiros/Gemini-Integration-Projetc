@@ -1,8 +1,16 @@
 import type {
+  AuthMeResponse,
+  AuthProviderName,
+  AuthProvidersStatus,
+  AuthSession,
+  AuthUser,
+  BackgroundJob,
   ChatMessage,
   ClimoTask,
   ControlSettings,
   ConversationTab,
+  GitHubRepo,
+  LinkedRepo,
   MediaArtifact,
   ModelsStatus,
   SettingsUpdatePayload,
@@ -52,13 +60,14 @@ export function saveServerUrl(url: string): void {
 
 export function getWsUrl(path: string, token: string): string {
   const base = getSavedServerUrl()
+  const qs = token ? `?token=${encodeURIComponent(token)}` : ''
   if (base) {
     const parsed = new URL(base)
     const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
-    return `${wsProto}//${parsed.host}${path}?token=${encodeURIComponent(token)}`
+    return `${wsProto}//${parsed.host}${path}${qs}`
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}${path}?token=${encodeURIComponent(token)}`
+  return `${proto}//${window.location.host}${path}${qs}`
 }
 
 export function getSavedToken(): string {
@@ -111,11 +120,15 @@ async function requestJson<T>(
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  const method = (init.method || 'GET').toUpperCase()
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('X-Requested-With', 'Climo')
+  }
   const base = getSavedServerUrl()
   const url = `${base}${path}`
   let resp: Response
   try {
-    resp = await fetch(url, { ...init, headers })
+    resp = await fetch(url, { ...init, headers, credentials: 'include' })
   } catch (err) {
     if (
       window.location.protocol === 'https:' &&
@@ -239,6 +252,33 @@ export const controlApi = {
   cancelTask: (token: string, id: string) =>
     requestJson<{ ok: boolean; id: string; cancel_requested: boolean }>(
       `/api/tasks/${encodeURIComponent(id)}/cancel`,
+      token,
+      { method: 'POST', body: '{}' },
+    ),
+
+  listJobs: (token: string, activeOnly = false) =>
+    requestJson<{ jobs: BackgroundJob[] }>(
+      activeOnly ? '/api/jobs?active_only=true' : '/api/jobs',
+      token,
+    ),
+
+  pauseJob: (token: string, id: string) =>
+    requestJson<{ ok: boolean; job: BackgroundJob }>(
+      `/api/jobs/${encodeURIComponent(id)}/pause`,
+      token,
+      { method: 'POST', body: '{}' },
+    ),
+
+  resumeJob: (token: string, id: string) =>
+    requestJson<{ ok: boolean; job: BackgroundJob }>(
+      `/api/jobs/${encodeURIComponent(id)}/resume`,
+      token,
+      { method: 'POST', body: '{}' },
+    ),
+
+  cancelJob: (token: string, id: string) =>
+    requestJson<{ ok: boolean; job: BackgroundJob }>(
+      `/api/jobs/${encodeURIComponent(id)}/cancel`,
       token,
       { method: 'POST', body: '{}' },
     ),
@@ -388,5 +428,145 @@ export const controlApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-}
 
+  // -- Autenticação, Sessões & OAuth (Dia 7) ------------------------------
+
+  authProviders: () =>
+    requestJson<AuthProvidersStatus>('/api/auth/providers', ''),
+
+  authRegisterEmail: (payload: { email: string; name?: string; password?: string }) =>
+    requestJson<{
+      ok: boolean
+      email: string
+      expires_in_s: number
+      resend_cooldown_s: number
+      delivery: string
+      message: string
+    }>('/api/auth/register-email', '', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  authResendCode: (email: string) =>
+    requestJson<{
+      ok: boolean
+      email: string
+      expires_in_s: number
+      resend_cooldown_s: number
+      message: string
+    }>('/api/auth/resend-code', '', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  authVerifyEmail: (email: string, code: string) =>
+    requestJson<{ ok: boolean; user: AuthUser; session: AuthSession }>(
+      '/api/auth/verify-email',
+      '',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, code }),
+      },
+    ),
+
+  authLoginPassword: (email: string, password: string) =>
+    requestJson<{ ok: boolean; user: AuthUser; session: AuthSession }>(
+      '/api/auth/login-password',
+      '',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      },
+    ),
+
+  authStartOAuth: (provider: AuthProviderName, token: string = '') =>
+    requestJson<{
+      ok: boolean
+      provider: AuthProviderName
+      url: string
+      redirect_uri: string
+      expires_in_s: number
+    }>(`/api/auth/oauth/${encodeURIComponent(provider)}/start`, token),
+
+  authMe: (token: string = '') =>
+    requestJson<AuthMeResponse>('/api/auth/me', token),
+
+  authUpdateProfile: (token: string, name: string) =>
+    requestJson<{ ok: boolean; user: AuthUser }>('/api/auth/me', token, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+
+  authListSessions: (token: string = '') =>
+    requestJson<{ sessions: AuthSession[] }>('/api/auth/sessions', token),
+
+  authRevokeSession: (token: string, sessionId: string) =>
+    requestJson<{ ok: boolean; id: string }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      token,
+      { method: 'DELETE' },
+    ),
+
+  authLogout: (token: string = '') =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', token, {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  authUnlinkProvider: (token: string, provider: AuthProviderName) =>
+    requestJson<{ ok: boolean; user: AuthUser }>(
+      `/api/auth/providers/${encodeURIComponent(provider)}`,
+      token,
+      { method: 'DELETE' },
+    ),
+
+  // -- Integração GitHub Repositórios (Dia 7) -----------------------------
+
+  githubListRepos: (token: string, query: string = '', page: number = 1) => {
+    const params = new URLSearchParams()
+    if (query.trim()) params.set('q', query.trim())
+    if (page > 1) params.set('page', String(page))
+    const qs = params.toString()
+    return requestJson<{ connected: boolean; repos: GitHubRepo[]; message?: string }>(
+      `/api/integrations/github/repos${qs ? `?${qs}` : ''}`,
+      token,
+    )
+  },
+
+  githubListLinked: (token: string) =>
+    requestJson<{ repos: LinkedRepo[] }>('/api/integrations/github/linked', token),
+
+  githubLinkRepo: (
+    token: string,
+    payload: {
+      owner: string
+      repo: string
+      default_branch: string
+      auto_pr: boolean
+      private?: boolean
+      description?: string
+    },
+  ) =>
+    requestJson<{ ok: boolean; repo: LinkedRepo }>('/api/integrations/github/link', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  githubUpdateLinked: (
+    token: string,
+    linkId: string,
+    patch: { default_branch?: string; auto_pr?: boolean },
+  ) =>
+    requestJson<{ ok: boolean; repo: LinkedRepo }>(
+      `/api/integrations/github/linked/${encodeURIComponent(linkId)}`,
+      token,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    ),
+
+  githubUnlinkRepo: (token: string, linkId: string) =>
+    requestJson<{ ok: boolean; id: string }>(
+      `/api/integrations/github/linked/${encodeURIComponent(linkId)}`,
+      token,
+      { method: 'DELETE' },
+    ),
+}

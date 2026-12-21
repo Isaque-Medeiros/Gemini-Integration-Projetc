@@ -227,7 +227,7 @@ class Config:
     task_timeout_s: int = 900
     max_retries: int = 2
     retry_backoff_s: int = 30
-    max_parallel: int = 1
+    max_parallel: int = 3
     fila_espera_s: int = 300
 
     # --- Economia de tokens ---
@@ -369,7 +369,7 @@ class Config:
             task_timeout_s=max(1, _env_int("TASK_TIMEOUT_S", 900)),
             max_retries=max(0, _env_int("MAX_RETRIES", 2)),
             retry_backoff_s=max(0, _env_int("RETRY_BACKOFF_S", 30)),
-            max_parallel=max(1, _env_int("MAX_PARALLEL", 1)),
+            max_parallel=max(1, _env_int("MAX_PARALLEL", 3)),
             fila_espera_s=max(0, _env_int("QUEUE_WAIT_S", 300)),
             token_economy_modo=_env_bool("TOKEN_ECONOMY_MODE", False),
             retencao_dias=max(0, _env_int("RETENCAO_DIAS", 7)),

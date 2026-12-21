@@ -183,16 +183,18 @@ def test_llm_nao_faz_retry_em_erro_404_modelo_indisponivel(tmp_path: Path) -> No
     cfg.llm_max_retries = 3
     cfg.llm_fallback_local = False
     client = LLMClient(cfg)
-    calls = {"n": 0}
+    calls_by_model: dict[str, int] = {}
 
-    def _boom(*_args, **_kwargs):
-        calls["n"] += 1
+    def _boom(route, *_args, **_kwargs):
+        calls_by_model[route.chave] = calls_by_model.get(route.chave, 0) + 1
         raise RuntimeError("404 NOT_FOUND. This model models/gemini-2.5-pro is no longer available to new users.")
 
     client._chamar_gemini = _boom  # type: ignore[method-assign]
     with pytest.raises(LLMError):
         client.chat([{"role": "user", "content": "oi"}], chave="gemini-pro")
-    assert calls["n"] == 1
+    # Não faz retry no modelo indisponível (pode apenas saltar 1x via failover para outro modelo)
+    assert calls_by_model.get("gemini-pro") == 1
+    assert all(count == 1 for count in calls_by_model.values())
 
 
 def test_gravar_video_respeita_cancelamento_cooperativo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

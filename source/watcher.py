@@ -6,9 +6,11 @@ Combina dois mecanismos para não perder ordens:
   * **polling** — varredura periódica, porque a sincronização do Drive nem
     sempre emite eventos de sistema de arquivos.
 
-O processamento acontece em um único worker (``MAX_PARALLEL=1`` por padrão):
-navegador, Ollama e Chrome partilham os mesmos 20 GB de RAM, então paralelizar
-tarefas pesadas degradaria tudo.
+O processamento usa ``BackgroundJobPool`` com ``MAX_PARALLEL=3`` por padrão
+(configurável no ``.env``/``settings.json``) e locks por recurso: tarefas de
+tela/mouse (``screen``) e do mesmo perfil do Chrome (``browser:<perfil>``) são
+serializadas automaticamente, enquanto código/pesquisa/autodesempenho rodam em
+paralelo.
 
 Uso:
     python watcher.py            # serviço (Ctrl+C para sair)
@@ -28,6 +30,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from autoagent.background_pool import BackgroundJobPool, JobContext, resource_lock_for_order
 from autoagent.config import get_config
 from autoagent.logging_setup import get_logger, setup_logging
 from autoagent.queue import QueueProcessor, SingleInstance
@@ -93,7 +96,27 @@ def _criar_observer(destino: "queue_lib.Queue[Path]", pasta: Path):
     return observer
 
 
-def _worker(fila: "queue_lib.Queue[Path | None]", processador: QueueProcessor, parar: threading.Event) -> None:
+def _ler_lock_arquivo(caminho: Path) -> tuple[str, str]:
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8"))
+        if isinstance(dados, dict):
+            lock_key = resource_lock_for_order(dados)
+            titulo = str(dados.get("instrucao") or dados.get("tipo") or caminho.stem)[:80]
+            return lock_key, titulo
+    except (OSError, json.JSONDecodeError):
+        pass
+    return "general", caminho.stem
+
+
+def _worker(
+    fila: "queue_lib.Queue[Path | None]",
+    processador: QueueProcessor,
+    parar: threading.Event,
+    pool: BackgroundJobPool | None = None,
+) -> None:
+    em_voo: set[str] = set()
+    em_voo_lock = threading.Lock()
+
     while not parar.is_set():
         try:
             caminho = fila.get(timeout=1.0)
@@ -101,10 +124,50 @@ def _worker(fila: "queue_lib.Queue[Path | None]", processador: QueueProcessor, p
             continue
         if caminho is None:
             break
+        if pool is None:
+            try:
+                processador.processar_arquivo(caminho)
+            except Exception:  # noqa: BLE001 - o worker não pode morrer
+                log.exception("Erro inesperado ao processar %s", caminho)
+            finally:
+                fila.task_done()
+            continue
+
+        chave_arq = str(caminho.resolve()).lower()
+        with em_voo_lock:
+            if chave_arq in em_voo:
+                fila.task_done()
+                continue
+            em_voo.add(chave_arq)
+
+        lock_key, titulo = _ler_lock_arquivo(caminho)
+
+        def _run_item(
+            ctx: JobContext,
+            target: Path = caminho,
+            dedup_key: str = chave_arq,
+        ) -> None:
+            try:
+                ctx.check_state()
+                processador.processar_arquivo(target)
+            except Exception:  # noqa: BLE001 - o pool não pode morrer
+                log.exception("Erro inesperado ao processar %s", target)
+            finally:
+                with em_voo_lock:
+                    em_voo.discard(dedup_key)
+
         try:
-            processador.processar_arquivo(caminho)
-        except Exception:  # noqa: BLE001 - o worker não pode morrer
-            log.exception("Erro inesperado ao processar %s", caminho)
+            pool.submit(
+                titulo,
+                _run_item,
+                task_id=caminho.stem,
+                category="queue",
+                resource_lock=lock_key,
+            )
+        except Exception:  # noqa: BLE001
+            with em_voo_lock:
+                em_voo.discard(chave_arq)
+            log.exception("Falha ao despachar %s no pool", caminho)
         finally:
             fila.task_done()
 
@@ -269,9 +332,20 @@ def main(argv: list[str] | None = None) -> int:
         if recuperadas:
             log.info("%d ordem(ns) recuperada(s) de execução anterior.", recuperadas)
 
-        # O worker NÃO é daemon: no encerramento esperamos a tarefa atual
-        # terminar antes de liberar o mutex, para não reexecutar efeitos parciais.
-        worker = threading.Thread(target=_worker, args=(fila, processador, parar), name="worker-tarefas")
+        # Pool multitarefa configurável (MAX_PARALLEL=3 por padrão) com locks por recurso
+        pool = BackgroundJobPool(
+            config.state_dir / "background_jobs.json",
+            max_workers=max(1, config.max_parallel),
+        )
+        log.info("BackgroundJobPool ativo (max_workers=%d).", pool.max_workers)
+
+        # O dispatcher NÃO é daemon: no encerramento esperamos as tarefas em andamento
+        # terminarem antes de liberar o mutex, para não reexecutar efeitos parciais.
+        worker = threading.Thread(
+            target=_worker,
+            args=(fila, processador, parar, pool),
+            name="worker-dispatcher",
+        )
         worker.start()
 
         polling = threading.Thread(
@@ -303,8 +377,10 @@ def main(argv: list[str] | None = None) -> int:
             observer.join(timeout=5)
 
         if worker.is_alive():
-            log.info("Aguardando a tarefa em andamento terminar antes de sair...")
+            log.info("Aguardando o dispatcher encerrar...")
             worker.join()
+        pool.wait_all(timeout=60.0)
+        pool.shutdown(wait=True)
     finally:
         trava.release()
         log.info("Watcher encerrado.")

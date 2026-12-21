@@ -95,6 +95,7 @@ SETTING_ENV_MAP: dict[str, str] = {
     "VOICE_STT_MODEL": "voice_stt_model",
     "VOICE_TTS_VOICE": "voice_tts_voice",
     "VOICE_LANGUAGE": "voice_language",
+    "ANIMATIONS_ENABLED": "animations_enabled",
 }
 
 ENV_BY_SETTING: dict[str, str] = {v: k for k, v in SETTING_ENV_MAP.items()}

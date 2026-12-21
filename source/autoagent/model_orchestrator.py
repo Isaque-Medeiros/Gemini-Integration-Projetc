@@ -554,6 +554,7 @@ class MultiModelOrchestrator:
         candidates: Sequence[str],
         token_estimator: Callable[[Any], int] | None = None,
         on_failover: Callable[[dict[str, Any]], None] | None = None,
+        non_failover_exceptions: tuple[type[BaseException], ...] = (),
     ) -> tuple[Any, str, list[dict[str, Any]]]:
         """Executa ``fn(model_key)`` percorrendo **toda** a cadeia até sucesso ou esgotamento total.
 
@@ -593,6 +594,8 @@ class MultiModelOrchestrator:
                 self.ledger.record_success(model_key, provider, tokens=tokens, latency_ms=latency_ms)
                 return result, model_key, failovers
             except Exception as exc:  # noqa: BLE001
+                if non_failover_exceptions and isinstance(exc, non_failover_exceptions):
+                    raise
                 kind, cooldown_s = self.ledger.record_failure(model_key, provider, exc)
                 safe_reason = sanitize_error_message(exc)
                 attempts.append(

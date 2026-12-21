@@ -2,12 +2,23 @@ import { useId, useState } from 'react'
 
 export type ClimoMascotMood = 'idle' | 'happy' | 'thinking' | 'listening' | 'speaking' | 'alert'
 
+export interface ClimoMascotGaze {
+  x: number
+  y: number
+}
+
 interface ClimoMascotProps {
   mood?: ClimoMascotMood
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'
   interactive?: boolean
   label?: string
   className?: string
+  /** Direção normalizada do olhar (-1..1), ex.: seguindo o cursor de digitação ao vivo. */
+  gaze?: ClimoMascotGaze
+  /** Nível de amplitude do microfone (0..1) para pulsar a orelhinha no modo listening. */
+  audioLevel?: number
+  /** Exibe orelhinha mesmo fora do modo listening se o usuário quiser pré-visualizar. */
+  showEar?: boolean
 }
 
 const SIZE_PX: Record<NonNullable<ClimoMascotProps['size']>, number> = {
@@ -18,24 +29,52 @@ const SIZE_PX: Record<NonNullable<ClimoMascotProps['size']>, number> = {
   xl: 88,
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v))
+}
+
 export function ClimoMascot({
   mood = 'idle',
   size = 'md',
   interactive = true,
   label = 'Climo',
   className = '',
+  gaze,
+  audioLevel = 0,
+  showEar = false,
 }: ClimoMascotProps) {
   const uid = useId().replace(/:/g, '')
   const [tapHappy, setTapHappy] = useState(false)
   const px = SIZE_PX[size]
   const effectiveMood: ClimoMascotMood = tapHappy ? 'happy' : mood
+  const earVisible = effectiveMood === 'listening' || showEar
+
+  const safeLevel = clamp(Number.isFinite(audioLevel) ? audioLevel : 0, 0, 1)
+  const gx = clamp(gaze?.x ?? 0, -1, 1)
+  const gy = clamp(gaze?.y ?? 0, -1, 1)
+
+  // Deslocamento suave das pupilas/olhos acompanhando digitação (apenas compositor GPU)
+  const eyeOffsetX = gx * 3.1
+  const eyeOffsetY = gy * 2.2
+  const pupilOffsetX = gx * 1.4
+  const pupilOffsetY = gy * 1.2
+  const hasGaze = Math.abs(gx) > 0.02 || Math.abs(gy) > 0.02
+
+  // Escalas orgânicas da orelhinha e das ondas sonoras conforme volume do microfone
+  const earScale = 1 + safeLevel * 0.14
+  const wave1Scale = 0.72 + safeLevel * 0.52
+  const wave2Scale = 0.62 + safeLevel * 0.72
+  const wave1Opacity = 0.45 + safeLevel * 0.55
+  const wave2Opacity = 0.2 + safeLevel * 0.75
 
   const floatClass =
     effectiveMood === 'thinking'
       ? 'climo-float-thinking'
       : effectiveMood === 'happy'
         ? 'climo-float-happy'
-        : 'climo-float-idle'
+        : effectiveMood === 'listening'
+          ? 'climo-float-listening'
+          : 'climo-float-idle'
 
   const triggerJoy = () => {
     if (!interactive) return
@@ -48,6 +87,8 @@ export function ClimoMascot({
       role={interactive ? 'button' : 'img'}
       tabIndex={interactive ? 0 : undefined}
       aria-label={label}
+      data-mood={effectiveMood}
+      data-ear={earVisible ? 'on' : 'off'}
       onClick={interactive ? triggerJoy : undefined}
       onKeyDown={
         interactive
@@ -61,7 +102,9 @@ export function ClimoMascot({
       }
       style={{ width: px, height: px }}
       className={`inline-flex items-center justify-center shrink-0 select-none ${
-        interactive ? 'cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A5CFF]/40 rounded-2xl' : ''
+        interactive
+          ? 'cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A5CFF]/40 rounded-2xl'
+          : ''
       } ${className}`}
     >
       <svg
@@ -69,7 +112,8 @@ export function ClimoMascot({
         viewBox="0 0 64 64"
         width={px}
         height={px}
-        className={`${floatClass} drop-shadow-[0_6px_14px_rgba(10,92,255,0.22)]`}
+        overflow="visible"
+        className={`${floatClass} climo-mascot-svg`}
         aria-hidden="true"
       >
         <defs>
@@ -84,6 +128,16 @@ export function ClimoMascot({
             <stop offset="0" stopColor="#0A5CFF" />
             <stop offset=".52" stopColor="#2596FF" />
             <stop offset="1" stopColor="#49D6FF" />
+          </linearGradient>
+          <linearGradient
+            id={`ear-${uid}`}
+            x1="0"
+            y1="0"
+            x2="1"
+            y2="1"
+          >
+            <stop offset="0" stopColor="#49D6FF" />
+            <stop offset="1" stopColor="#0A5CFF" />
           </linearGradient>
           <radialGradient
             id={`shine-${uid}`}
@@ -100,6 +154,66 @@ export function ClimoMascot({
             <rect x="2" y="2" width="60" height="60" rx="17" />
           </clipPath>
         </defs>
+
+        {/* Orelhinha animada que aparece e pulsa quando o Climo está ouvindo áudio */}
+        {earVisible && (
+          <g
+            className="climo-ear-pop"
+            style={{
+              transformBox: 'fill-box',
+              transformOrigin: 'left center',
+              transform: `scale(${earScale.toFixed(3)})`,
+              transition: 'transform 70ms ease-out',
+            }}
+          >
+            {/* Concha externa da orelhinha */}
+            <path
+              d="M58 23.5 C66.2 21.5 69.5 28.5 66.5 36.2 C64.2 41.8 59.5 42.5 57.5 39.2 Z"
+              fill={`url(#ear-${uid})`}
+              stroke="#FFFFFF"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            {/* Interior estilizado da orelhinha */}
+            <path
+              d="M60.2 27.6 C63.8 27 65 30.8 63.3 34.4 C62.3 36.5 60.5 36.7 59.7 35.4"
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              opacity="0.92"
+            />
+            {/* Ondas sonoras pulsando conforme o volume real do microfone */}
+            <path
+              d="M70.5 25.5 C73.2 29.2 73.2 34.8 70.5 38.5"
+              fill="none"
+              stroke="#0A5CFF"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              style={{
+                transformBox: 'fill-box',
+                transformOrigin: 'left center',
+                transform: `scaleY(${wave1Scale.toFixed(3)})`,
+                opacity: wave1Opacity,
+                transition: 'transform 65ms ease-out, opacity 65ms ease-out',
+              }}
+            />
+            <path
+              d="M74.8 22.5 C78.6 28 78.6 36 74.8 41.5"
+              fill="none"
+              stroke="#49D6FF"
+              strokeWidth="2"
+              strokeLinecap="round"
+              style={{
+                transformBox: 'fill-box',
+                transformOrigin: 'left center',
+                transform: `scaleY(${wave2Scale.toFixed(3)})`,
+                opacity: wave2Opacity,
+                transition: 'transform 65ms ease-out, opacity 65ms ease-out',
+              }}
+            />
+          </g>
+        )}
 
         {/* Base squircle azul Climo */}
         <rect x="2" y="2" width="60" height="60" rx="17" fill={`url(#tile-${uid})`} />
@@ -124,16 +238,22 @@ export function ClimoMascot({
           strokeWidth="1.5"
         />
 
-        {/* Bochechas rosadas suaves no modo feliz */}
-        {effectiveMood === 'happy' && (
-          <g opacity="0.28" fill="#FFFFFF">
+        {/* Bochechas suaves no modo feliz ou ouvindo */}
+        {(effectiveMood === 'happy' || effectiveMood === 'listening') && (
+          <g opacity={effectiveMood === 'happy' ? '0.3' : '0.18'} fill="#FFFFFF">
             <ellipse cx="16.5" cy="36.5" rx="4.2" ry="2.4" />
             <ellipse cx="47.5" cy="36.5" rx="4.2" ry="2.4" />
           </g>
         )}
 
-        {/* Olhinhos expressivos */}
-        <g className={effectiveMood === 'thinking' ? 'climo-eyes-look' : ''}>
+        {/* Olhinhos expressivos com tracking ao vivo (gaze) */}
+        <g
+          className={effectiveMood === 'thinking' && !hasGaze ? 'climo-eyes-look' : ''}
+          style={{
+            transform: `translate(${eyeOffsetX.toFixed(2)}px, ${eyeOffsetY.toFixed(2)}px)`,
+            transition: 'transform 110ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
           {effectiveMood === 'happy' ? (
             <g fill="none" stroke="#FFFFFF" strokeWidth="4" strokeLinecap="round">
               <path d="M18.5 29.5 Q23 23.5 27.5 29.5" />
@@ -173,7 +293,14 @@ export function ClimoMascot({
                 rx="3.6"
                 fill="#FFFFFF"
               />
-              <circle cx="21.4" cy="26.5" r="1.4" fill="#0A5CFF" opacity="0.5" />
+              <circle
+                cx={22.6 + pupilOffsetX}
+                cy={27.8 + pupilOffsetY}
+                r="1.65"
+                fill="#0A5CFF"
+                opacity="0.58"
+                style={{ transition: 'cx 90ms ease-out, cy 90ms ease-out' }}
+              />
 
               {/* Olho direito */}
               <rect
@@ -184,7 +311,14 @@ export function ClimoMascot({
                 rx="3.6"
                 fill="#FFFFFF"
               />
-              <circle cx="40.2" cy="26.5" r="1.4" fill="#0A5CFF" opacity="0.5" />
+              <circle
+                cx={41.4 + pupilOffsetX}
+                cy={27.8 + pupilOffsetY}
+                r="1.65"
+                fill="#0A5CFF"
+                opacity="0.58"
+                style={{ transition: 'cx 90ms ease-out, cy 90ms ease-out' }}
+              />
             </g>
           )}
         </g>
@@ -208,7 +342,13 @@ export function ClimoMascot({
             className="climo-mouth-talk"
           />
         ) : effectiveMood === 'listening' ? (
-          <circle cx="32" cy="42" r="3.2" fill="#FFFFFF" />
+          <circle
+            cx="32"
+            cy="42.2"
+            r={2.9 + safeLevel * 1.15}
+            fill="#FFFFFF"
+            style={{ transition: 'r 70ms ease-out' }}
+          />
         ) : effectiveMood === 'thinking' ? (
           <path
             d="M27.5 42.5 Q32 40.8 36.5 42.5"

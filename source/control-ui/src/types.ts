@@ -71,6 +71,27 @@ export interface ChatMessage {
   error?: boolean
   confirmation_required?: boolean
   confirmation_reason?: string
+  intent_mode?: 'chat_opinion' | 'conversation' | 'quick_action' | 'background_job' | 'scheduled_task' | string
+  resource_lock?: string
+}
+
+export interface BackgroundJob {
+  id: string
+  task_id?: string
+  title: string
+  category?: string
+  resource_lock: string
+  conversation_id?: string
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | string
+  progress: number
+  stage?: string
+  error?: string
+  result_summary?: string
+  created_at?: string
+  updated_at?: string
+  started_at?: string
+  finished_at?: string
+  exclusive_lock?: boolean
 }
 
 export interface ConversationTab {
@@ -165,12 +186,14 @@ export interface ControlSettings {
   pairing_urls?: PairingUrlItem[]
   tunnel?: TunnelStatus
   restart_required?: boolean
+  animations_enabled?: boolean
 }
 
 export interface SettingsUpdatePayload {
   seguranca_restrita?: boolean
   default_model?: string
   token_economy_modo?: boolean
+  animations_enabled?: boolean
   inbox_host?: string
   gemini_api_key?: string
   deepseek_api_key?: string
@@ -309,3 +332,86 @@ export interface VoiceTtsResponse {
   text: string
 }
 
+// -- Autenticação, Contas Conectadas e GitHub (Dia 7) -----------------------
+
+export type AuthProviderName = 'google' | 'microsoft' | 'github'
+
+export interface AuthProviderConnection {
+  connected: boolean
+  email?: string
+  username?: string
+  connected_at?: string
+}
+
+export interface AuthUser {
+  id: string
+  email: string
+  name: string
+  avatar_url: string
+  email_verified: boolean
+  has_password: boolean
+  role: string
+  providers: Record<AuthProviderName, AuthProviderConnection>
+  created_at: string
+  last_login_at: string
+}
+
+export interface AuthSession {
+  id: string
+  auth_method: string
+  device_label: string
+  created_at: string
+  expires_at: string
+  last_seen_at: string
+  current: boolean
+}
+
+export interface AuthProviderMeta {
+  provider: AuthProviderName
+  label: string
+  configured: boolean
+  client_id_env: string
+  client_secret_env: string
+}
+
+export interface AuthProvidersStatus {
+  email_verification_enabled: boolean
+  smtp_configured: boolean
+  redirect_uri: string
+  providers: Record<AuthProviderName, AuthProviderMeta>
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean
+  auth_method: string
+  user: AuthUser | null
+  session: AuthSession | null
+}
+
+export interface GitHubRepo {
+  owner: string
+  repo: string
+  full_name: string
+  description: string
+  default_branch: string
+  private: boolean
+  language: string
+  html_url: string
+  updated_at: string
+  linked: boolean
+}
+
+export interface LinkedRepo {
+  id: string
+  user_id?: string
+  owner: string
+  repo: string
+  full_name: string
+  default_branch: string
+  auto_pr: boolean
+  private: boolean
+  description: string
+  html_url: string
+  linked_at: string
+  updated_at: string
+}

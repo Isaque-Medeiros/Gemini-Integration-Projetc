@@ -37,16 +37,37 @@ from pathlib import Path
 from typing import Any
 
 from autoagent import __version__
+from autoagent.auth_service import (
+    OAUTH_NONCE_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    SESSION_TOKEN_PREFIX,
+    SESSION_TTL_DAYS,
+    AuthError,
+    AuthService,
+    build_oauth_popup_html,
+)
 from autoagent.config import Config, get_config
 from autoagent.events import (
     EventBus,
     engine_label_for_tipo,
     get_event_bus,
 )
+from autoagent.background_pool import (
+    BackgroundJobPool,
+    JobContext,
+    resource_lock_for_order,
+)
 from autoagent.fast_router import FastIntentRouter, FastRouteMatch
+from autoagent.intent_router import (
+    OPINION_SYSTEM_PROMPT,
+    classify_intent,
+    compose_opinion_fallback,
+    is_opinion_question,
+)
 from autoagent.llm import LLMClient, LLMError
 from autoagent.logging_setup import get_logger, setup_logging
 from autoagent.queue import QueueProcessor
+from autoagent.repo_linker import RepoLinkerService
 from autoagent.scheduler import SchedulerError, SchedulerService
 from autoagent.schemas import MODELOS, Order, OrderValidationError
 from autoagent.screen_shield import (
@@ -118,11 +139,124 @@ _RE_DESTRUTIVO_NL = re.compile(
 
 try:
     from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
     FASTAPI_AVAILABLE = True
 except ImportError:  # pragma: no cover - fallback stdlib ativo
     FASTAPI_AVAILABLE = False
+
+
+# --------------------------------------------------------------------------- #
+# Helpers de cookies HttpOnly, origem e identificação de dispositivo (Dia 7)
+# --------------------------------------------------------------------------- #
+
+
+def _parse_cookies(cookie_header: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not cookie_header:
+        return out
+    for part in cookie_header.split(";"):
+        piece = part.strip()
+        if not piece or "=" not in piece:
+            continue
+        k, v = piece.split("=", 1)
+        key = k.strip()
+        if key:
+            out[key] = v.strip().strip('"')
+    return out
+
+
+def _is_https_request(
+    *,
+    x_forwarded_proto: str = "",
+    origin: str = "",
+    url_scheme: str = "",
+) -> bool:
+    proto = (x_forwarded_proto or "").split(",")[0].strip().lower()
+    if proto == "https":
+        return True
+    if (url_scheme or "").lower() == "https":
+        return True
+    if (origin or "").lower().startswith("https://"):
+        return True
+    for env_key in ("APP_URL", "CLIMO_OAUTH_REDIRECT_BASE"):
+        val = (os.getenv(env_key) or "").strip().lower()
+        if val.startswith("https://"):
+            return True
+    return False
+
+
+def _build_cookie_header(
+    name: str,
+    value: str,
+    *,
+    max_age: int,
+    is_https: bool,
+    path: str = "/",
+) -> str:
+    safe_val = urllib.parse.quote(value, safe="-_.") if value else ""
+    parts = [f"{name}={safe_val}", f"Path={path}", f"Max-Age={int(max_age)}", "HttpOnly"]
+    if is_https:
+        parts.append("SameSite=None")
+        parts.append("Secure")
+    else:
+        parts.append("SameSite=Lax")
+    return "; ".join(parts)
+
+
+def _request_origin_from_headers(
+    *,
+    origin: str = "",
+    x_forwarded_proto: str = "",
+    x_forwarded_host: str = "",
+    host: str = "",
+) -> str:
+    raw_origin = (origin or "").strip().rstrip("/")
+    if raw_origin:
+        parsed = urllib.parse.urlsplit(raw_origin)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    fwd_host = (x_forwarded_host or "").split(",")[0].strip()
+    eff_host = fwd_host or (host or "").strip()
+    if eff_host:
+        proto = "https" if _is_https_request(x_forwarded_proto=x_forwarded_proto) else "http"
+        return f"{proto}://{eff_host}"
+    return ""
+
+
+def _device_label_from_ua(user_agent: str) -> str:
+    ua = (user_agent or "").lower()
+    os_name = "Dispositivo"
+    if "android" in ua:
+        os_name = "Android"
+    elif "iphone" in ua or "ipad" in ua:
+        os_name = "iOS"
+    elif "windows" in ua:
+        os_name = "Windows"
+    elif "macintosh" in ua or "mac os" in ua:
+        os_name = "macOS"
+    elif "linux" in ua:
+        os_name = "Linux"
+
+    browser = "Navegador"
+    if "edg/" in ua:
+        browser = "Edge"
+    elif "opr/" in ua or "opera" in ua:
+        browser = "Opera"
+    elif "firefox/" in ua:
+        browser = "Firefox"
+    elif "chrome/" in ua or "crios/" in ua:
+        browser = "Chrome"
+    elif "safari/" in ua:
+        browser = "Safari"
+    return f"{os_name} · {browser}"
+
+
+def _oauth_callback_http_status(code: int) -> int:
+    """Evita 502/503/504 em /auth/callback para não perder Set-Cookie no proxy."""
+    if code in {502, 503, 504}:
+        return 500
+    return code if 200 <= code < 600 else 400
 
 
 # --------------------------------------------------------------------------- #
@@ -783,10 +917,17 @@ class ControlPlaneService:
         self.bus = event_bus or get_event_bus()
         self.llm = llm_client or LLMClient(config)
         self.fast_router = FastIntentRouter()
+        self.job_pool = BackgroundJobPool(
+            config.state_dir / "background_jobs.json",
+            max_workers=max(1, int(getattr(config, "max_parallel", 3) or 3)),
+            event_bus=self.bus,
+        )
         self.queue_processor = QueueProcessor(config, executor=executor)
         self.reporter = self.queue_processor.reporter
         self.streamer = streamer or ScreenStreamer(config)
         self.voice = voice or VoiceService(config)
+        self.auth_service = AuthService(config.state_dir)
+        self.repo_linker = RepoLinkerService(config.state_dir, self.auth_service)
         self.rate_limiter = AuthRateLimiter()
         self.auto_dispatch = auto_dispatch
 
@@ -859,9 +1000,29 @@ class ControlPlaneService:
                 if item is None:
                     break
                 try:
-                    self.queue_processor.processar_arquivo(item)
+                    lock_key = "general"
+                    titulo = item.stem
+                    try:
+                        raw_ord = json.loads(item.read_text(encoding="utf-8"))
+                        if isinstance(raw_ord, dict):
+                            lock_key = resource_lock_for_order(raw_ord)
+                            titulo = str(raw_ord.get("instrucao") or raw_ord.get("tipo") or item.stem)[:80]
+                    except (OSError, json.JSONDecodeError):
+                        pass
+
+                    def _exec_order(ctx: JobContext, target: Path = item) -> None:
+                        ctx.check_state()
+                        self.queue_processor.processar_arquivo(target)
+
+                    self.job_pool.submit(
+                        titulo,
+                        _exec_order,
+                        task_id=item.stem,
+                        category="queue",
+                        resource_lock=lock_key,
+                    )
                 except Exception:  # noqa: BLE001
-                    log.exception("ControlPlane worker falhou ao processar %s", item)
+                    log.exception("ControlPlane worker falhou ao despachar %s", item)
                 finally:
                     self._dispatch_queue.task_done()
 
@@ -892,11 +1053,12 @@ class ControlPlaneService:
             self._worker_thread.join(timeout=3)
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
             self._scheduler_thread.join(timeout=2)
+        self.job_pool.shutdown(wait=False)
         self.bus.unsubscribe(self._on_bus_event_for_stream)
         self.tunnel.stop()
         self.streamer.close()
 
-    # -- Autenticação -------------------------------------------------------
+    # -- Autenticação (sessão de conta + INBOX_TOKEN legado) ---------------
 
     def extract_token(self, authorization: str = "", query_token: str = "") -> str:
         auth = (authorization or "").strip()
@@ -904,25 +1066,164 @@ class ControlPlaneService:
             return auth[7:].strip()
         return (query_token or "").strip()
 
+    def _origin_matches_csrf(
+        self,
+        *,
+        origin: str = "",
+        host: str = "",
+        x_forwarded_host: str = "",
+        x_requested_with: str = "",
+    ) -> bool:
+        if (x_requested_with or "").strip().lower() == "climo":
+            return True
+        if not origin:
+            return False
+        parsed = urllib.parse.urlsplit(origin.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return False
+        origin_host = parsed.netloc.lower()
+        allowed_hosts: set[str] = set()
+        if host:
+            allowed_hosts.add(host.strip().lower())
+        if x_forwarded_host:
+            allowed_hosts.add(x_forwarded_host.split(",")[0].strip().lower())
+        for env_key in ("APP_URL", "CLIMO_OAUTH_REDIRECT_BASE"):
+            val = (os.getenv(env_key) or "").strip()
+            if val:
+                ep = urllib.parse.urlsplit(val)
+                if ep.netloc:
+                    allowed_hosts.add(ep.netloc.lower())
+        if origin_host in allowed_hosts:
+            return True
+        if (parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}:
+            return True
+        return False
+
+    def resolve_auth_context(
+        self,
+        *,
+        authorization: str = "",
+        query_token: str = "",
+        body_token: str = "",
+        cookie_header: str = "",
+        client_ip: str = "local",
+        method: str = "GET",
+        origin: str = "",
+        host: str = "",
+        x_forwarded_host: str = "",
+        x_requested_with: str = "",
+    ) -> tuple[bool, int, str, dict[str, Any] | None]:
+        if self.rate_limiter.is_blocked(client_ip):
+            return False, 429, "Muitas tentativas de autenticação. Aguarde alguns segundos.", None
+
+        explicit = (body_token or "").strip() or self.extract_token(authorization, query_token)
+        cookies = _parse_cookies(cookie_header)
+        cookie_tok = urllib.parse.unquote(cookies.get(SESSION_COOKIE_NAME, "")).strip()
+
+        # 1) Token de sessão explícito (clm_sess_...)
+        if explicit and explicit.startswith(SESSION_TOKEN_PREFIX):
+            validated = self.auth_service.validate_session_token(explicit)
+            if validated is not None:
+                user, sess = validated
+                self.rate_limiter.clear(client_ip)
+                return True, 200, "", {
+                    "auth_method": sess.get("auth_method") or "session",
+                    "token": explicit,
+                    "via_cookie": False,
+                    "user": user,
+                    "session": sess,
+                }
+            self.rate_limiter.record_failure(client_ip)
+            return False, 401, "Sessão expirada ou revogada. Faça login novamente.", None
+
+        # 2) Token legado INBOX_TOKEN (100% compatível com desktop/celular/CLI)
+        esperado = (self.config.inbox_token or "").strip()
+        if explicit:
+            if esperado and hmac.compare_digest(explicit, esperado):
+                self.rate_limiter.clear(client_ip)
+                return True, 200, "", {
+                    "auth_method": "legacy_token",
+                    "token": explicit,
+                    "via_cookie": False,
+                    "user": None,
+                    "session": None,
+                }
+            self.rate_limiter.record_failure(client_ip)
+            return False, 401, "Token ausente ou inválido.", None
+
+        # 3) Cookie HttpOnly climo_session (com checagem anti-CSRF em mutações)
+        if cookie_tok and cookie_tok.startswith(SESSION_TOKEN_PREFIX):
+            validated = self.auth_service.validate_session_token(cookie_tok)
+            if validated is not None:
+                if method.upper() in {"POST", "PATCH", "DELETE", "PUT"}:
+                    if not self._origin_matches_csrf(
+                        origin=origin,
+                        host=host,
+                        x_forwarded_host=x_forwarded_host,
+                        x_requested_with=x_requested_with,
+                    ):
+                        return False, 403, "Origem não autorizada para esta ação.", None
+                user, sess = validated
+                self.rate_limiter.clear(client_ip)
+                return True, 200, "", {
+                    "auth_method": sess.get("auth_method") or "session",
+                    "token": cookie_tok,
+                    "via_cookie": True,
+                    "user": user,
+                    "session": sess,
+                }
+            return False, 401, "Sessão expirada ou revogada. Faça login novamente.", None
+
+        if not esperado:
+            return False, 401, "Faça login com sua conta ou configure INBOX_TOKEN no servidor.", None
+        self.rate_limiter.record_failure(client_ip)
+        return False, 401, "Autenticação necessária. Entre com sua conta ou token do PC.", None
+
     def verify_auth(
         self,
         *,
         authorization: str = "",
         query_token: str = "",
         body_token: str = "",
+        cookie_header: str = "",
         client_ip: str = "local",
     ) -> tuple[bool, int, str]:
-        if self.rate_limiter.is_blocked(client_ip):
-            return False, 429, "Muitas tentativas de autenticação. Aguarde alguns segundos."
-        esperado = (self.config.inbox_token or "").strip()
-        if not esperado:
-            return False, 401, "INBOX_TOKEN não configurado no servidor."
-        informado = (body_token or "").strip() or self.extract_token(authorization, query_token)
-        if not informado or not hmac.compare_digest(informado, esperado):
-            self.rate_limiter.record_failure(client_ip)
-            return False, 401, "Token ausente ou inválido."
-        self.rate_limiter.clear(client_ip)
-        return True, 200, ""
+        ok, code, err, _ctx = self.resolve_auth_context(
+            authorization=authorization,
+            query_token=query_token,
+            body_token=body_token,
+            cookie_header=cookie_header,
+            client_ip=client_ip,
+        )
+        return ok, code, err
+
+    def try_resolve_user_id_soft(
+        self,
+        *,
+        authorization: str = "",
+        query_token: str = "",
+        cookie_header: str = "",
+    ) -> str:
+        ok, _c, _e, ctx = self.resolve_auth_context(
+            authorization=authorization,
+            query_token=query_token,
+            cookie_header=cookie_header,
+            client_ip="soft",
+            method="GET",
+        )
+        if ok and ctx and isinstance(ctx.get("user"), dict):
+            return str(ctx["user"].get("id") or "")
+        return ""
+
+    def auth_me_payload(self, auth_ctx: dict[str, Any] | None) -> dict[str, Any]:
+        if not auth_ctx:
+            return {"authenticated": False, "auth_method": "", "user": None, "session": None}
+        return {
+            "authenticated": True,
+            "auth_method": str(auth_ctx.get("auth_method") or "session"),
+            "user": auth_ctx.get("user"),
+            "session": auth_ctx.get("session"),
+        }
 
     # -- Saúde & Diagnóstico ------------------------------------------------
 
@@ -934,7 +1235,9 @@ class ControlPlaneService:
             "modo_seguranca": self.config.modo_seguranca,
             "seguranca_restrita": bool(self.config.seguranca_restrita),
             "default_model": self.config.default_model,
-            "auth_required": bool(self.config.inbox_token),
+            "auth_required": True,
+            "legacy_token_configured": bool(self.config.inbox_token),
+            "auth_service": True,
         }
 
     # -- Conversas e Abas persistidas ---------------------------------------
@@ -1253,7 +1556,14 @@ class ControlPlaneService:
             if fast_hit.kind == "conversation":
                 return fast_hit.response_text, None, fast_hit.explanation
             if fast_hit.kind == "order" and isinstance(fast_hit.order_dict, dict):
-                return None, fast_hit.order_dict, fast_hit.explanation
+                ordem_fast = dict(fast_hit.order_dict)
+                ordem_fast["id"] = _novo_id("chat")
+                if not ordem_fast.get("modelo") or ordem_fast.get("modelo") not in MODELOS:
+                    ordem_fast["modelo"] = mod
+                return None, ordem_fast, fast_hit.explanation
+
+        # DIA 5: Detecta perguntas de opinião / pensamento livre para não enfileirar tarefas
+        quer_opiniao = is_opinion_question(mensagem)
 
         tem_llm = False
         try:
@@ -1271,24 +1581,27 @@ class ControlPlaneService:
                     (f"Histórico recente:\n{contexto}\n\n" if contexto else "")
                     + f"Mensagem atual do usuário:\n{mensagem}"
                 )
+                sistema_prompt = OPINION_SYSTEM_PROMPT if quer_opiniao else _PROMPT_NL_TO_ORDER
                 bruto = self.llm.complete_json(
                     prompt,
-                    sistema=_PROMPT_NL_TO_ORDER,
+                    sistema=sistema_prompt,
                     chave=mod,
-                    max_tokens=700,
+                    max_tokens=900 if quer_opiniao else 700,
                 )
                 if isinstance(bruto, dict):
                     modo = str(bruto.get("modo") or "").strip().lower()
                     resposta_txt = str(bruto.get("resposta") or "").strip()
                     ordem_raw = bruto.get("ordem") if isinstance(bruto.get("ordem"), dict) else None
 
-                    # Modo conversa explícito ou resposta textual sem ordem
-                    if modo == "conversa" or (resposta_txt and ordem_raw is None and not bruto.get("tipo")):
+                    # Modo conversa / opinião explícito ou resposta textual sem ordem
+                    if modo in {"conversa", "opiniao", "chat_opinion"} or (
+                        resposta_txt and ordem_raw is None and not bruto.get("tipo")
+                    ):
                         if resposta_txt:
-                            return resposta_txt, None, ""
+                            return resposta_txt, None, "chat_opinion" if quer_opiniao else ""
                         explic = str(bruto.get("explicacao") or "").strip()
                         if explic:
-                            return explic, None, ""
+                            return explic, None, "chat_opinion" if quer_opiniao else ""
 
                     ordem_cand = ordem_raw if ordem_raw is not None else bruto
                     ordem_cand = dict(ordem_cand)
@@ -1302,6 +1615,9 @@ class ControlPlaneService:
                     return None, ordem_cand, explicacao
             except (LLMError, OrderValidationError, Exception) as exc:  # noqa: BLE001
                 log.debug("Fallback determinístico no parser NL (%s)", exc)
+
+        if quer_opiniao:
+            return compose_opinion_fallback(mensagem), None, "chat_opinion"
 
         ordem_det, explicacao_det = _nlp_para_ordem_deterministica(mensagem, modelo=mod)
         return None, ordem_det, explicacao_det
@@ -1386,6 +1702,13 @@ class ControlPlaneService:
                         ),
                     )
                 _emit_chunks(texto_resp)
+                intent_mode = (
+                    "chat_opinion"
+                    if explicacao == "chat_opinion" or is_opinion_question(mensagem)
+                    else "chat_opinion"
+                    if _classificar_conversa_deterministica(mensagem) is None
+                    else "conversation"
+                )
                 assist_msg = {
                     "id": msg_id,
                     "conversation_id": conversation_id,
@@ -1393,7 +1716,8 @@ class ControlPlaneService:
                     "text": texto_resp,
                     "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
                     "conversational": True,
-                    "engine": "Conversa",
+                    "intent_mode": intent_mode,
+                    "engine": "Opinião" if intent_mode == "chat_opinion" else "Conversa",
                     "modelo": modelo if modelo in MODELOS else self.config.default_model,
                 }
                 self._append_message(assist_msg)
@@ -1409,6 +1733,7 @@ class ControlPlaneService:
                 return 200, {
                     "ok": True,
                     "conversational": True,
+                    "intent_mode": intent_mode,
                     "message": assist_msg,
                 }
             ordem_dict = ordem_cand
@@ -1484,6 +1809,7 @@ class ControlPlaneService:
                 source="chat",
             )
 
+        intent_dec = classify_intent(mensagem, order_dict=ordem_dict)
         _emit_chunks(explicacao)
         assist_msg = {
             "id": msg_id,
@@ -1494,6 +1820,8 @@ class ControlPlaneService:
             "task_id": ordem.id,
             "order": ordem_dict,
             "plan": explicacao,
+            "intent_mode": intent_dec.mode,
+            "resource_lock": intent_dec.resource_lock,
             "engine": engine_label_for_tipo(ordem.tipo),
             "modelo": ordem.modelo,
             "status": "NA_FILA",
@@ -1512,6 +1840,8 @@ class ControlPlaneService:
             "ok": True,
             "requires_confirmation": False,
             "task_id": ordem.id,
+            "intent_mode": intent_dec.mode,
+            "resource_lock": intent_dec.resource_lock,
             "plan": explicacao,
             "engine": engine_label_for_tipo(ordem.tipo),
             "order": ordem_dict,
@@ -1690,7 +2020,39 @@ class ControlPlaneService:
                 )
             except OSError:
                 pass
+        for job in self.job_pool.list_jobs(active_only=True):
+            if job.get("task_id") == tid:
+                self.job_pool.cancel_job(str(job["id"]))
         return 200, {"ok": ok, "id": tid, "cancel_requested": True}
+
+    # -- Background Jobs (Dia 5) --------------------------------------------
+
+    def list_jobs(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        return self.job_pool.list_jobs(active_only=active_only)
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        return self.job_pool.get_job((job_id or "").strip())
+
+    def pause_job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        job = self.job_pool.pause_job((job_id or "").strip())
+        if job is None:
+            return 404, {"erro": "Job não encontrado."}
+        return 200, {"ok": True, "job": job}
+
+    def resume_job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        job = self.job_pool.resume_job((job_id or "").strip())
+        if job is None:
+            return 404, {"erro": "Job não encontrado."}
+        return 200, {"ok": True, "job": job}
+
+    def cancel_job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        job = self.job_pool.cancel_job((job_id or "").strip())
+        if job is None:
+            return 404, {"erro": "Job não encontrado."}
+        tid = str(job.get("task_id") or "").strip()
+        if tid:
+            self.bus.request_cancel(tid, reason="Job cancelado pelo usuário")
+        return 200, {"ok": True, "job": job}
 
     def _mapear_artefatos_seguros(self, artefatos: list[str]) -> list[dict[str, str]]:
         saida: list[dict[str, str]] = []
@@ -1931,6 +2293,7 @@ class ControlPlaneService:
             "pairing_urls": pairing_urls,
             "tunnel": tunnel_st,
             "restart_required": bool(getattr(self, "_restart_required", False)),
+            "animations_enabled": (os.getenv("ANIMATIONS_ENABLED") or "true").strip().lower() not in {"0", "false", "nao", "não", "no", "off"},
         }
 
     def update_settings(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -1960,6 +2323,13 @@ class ControlPlaneService:
             os.environ["TOKEN_ECONOMY_MODE"] = val_econ
             settings_patch["token_economy_modo"] = econ
             env_updates["TOKEN_ECONOMY_MODE"] = val_econ
+
+        if "animations_enabled" in payload:
+            anim_on = bool(payload["animations_enabled"])
+            val_anim = "true" if anim_on else "false"
+            os.environ["ANIMATIONS_ENABLED"] = val_anim
+            settings_patch["animations_enabled"] = anim_on
+            env_updates["ANIMATIONS_ENABLED"] = val_anim
 
         if "inbox_host" in payload:
             cand_host = str(payload["inbox_host"] or "").strip()
@@ -2260,9 +2630,10 @@ def create_app(
             resp = Response(status_code=204)
             if origin:
                 resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Access-Control-Allow-Credentials"] = "true"
                 resp.headers["Vary"] = "Origin"
-                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-                resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Requested-With"
                 if req_pna:
                     resp.headers["Access-Control-Allow-Private-Network"] = "true"
             resp.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -2271,6 +2642,7 @@ def create_app(
         resp = await call_next(request)
         if origin:
             resp.headers.setdefault("Access-Control-Allow-Origin", origin)
+            resp.headers.setdefault("Access-Control-Allow-Credentials", "true")
             resp.headers.setdefault("Vary", "Origin")
             if req_pna:
                 resp.headers.setdefault("Access-Control-Allow-Private-Network", "true")
@@ -2285,15 +2657,23 @@ def create_app(
         request: Request,
         authorization: str = Header(default=""),
         token: str = Query(default=""),
-    ) -> None:
+    ) -> dict[str, Any]:
         client_ip = request.client.host if request.client else "local"
-        ok, code, err = svc.verify_auth(
+        ok, code, err, ctx = svc.resolve_auth_context(
             authorization=authorization,
             query_token=token,
+            cookie_header=request.headers.get("cookie", ""),
             client_ip=client_ip,
+            method=request.method,
+            origin=request.headers.get("origin", ""),
+            host=request.headers.get("host", ""),
+            x_forwarded_host=request.headers.get("x-forwarded-host", ""),
+            x_requested_with=request.headers.get("x-requested-with", ""),
         )
-        if not ok:
+        if not ok or ctx is None:
             raise _FastAPIAuthError(code, err)
+        request.state.auth_ctx = ctx
+        return ctx
 
     class _FastAPIAuthError(Exception):
         def __init__(self, status_code: int, message: str) -> None:
@@ -2304,12 +2684,321 @@ def create_app(
     async def _auth_exc_handler(_request: Request, exc: _FastAPIAuthError):
         return JSONResponse(status_code=exc.status_code, content={"erro": exc.message})
 
+    def _req_is_https(request: Request) -> bool:
+        return _is_https_request(
+            x_forwarded_proto=request.headers.get("x-forwarded-proto", ""),
+            origin=request.headers.get("origin", ""),
+            url_scheme=request.url.scheme,
+        )
+
+    def _req_origin(request: Request) -> str:
+        return _request_origin_from_headers(
+            origin=request.headers.get("origin", ""),
+            x_forwarded_proto=request.headers.get("x-forwarded-proto", ""),
+            x_forwarded_host=request.headers.get("x-forwarded-host", ""),
+            host=request.headers.get("host", ""),
+        )
+
     # -- Health -------------------------------------------------------------
 
     @app.get("/health")
     @app.get("/api/health")
     async def api_health():
         return svc.health_payload()
+
+    # -- Autenticação (Dia 7) -----------------------------------------------
+
+    @app.get("/api/auth/providers")
+    async def api_auth_providers(request: Request):
+        return svc.auth_service.providers_status(_req_origin(request))
+
+    @app.post("/api/auth/register-email")
+    async def api_auth_register_email(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            res = svc.auth_service.register_email(
+                str(body.get("email") or ""),
+                name=str(body.get("name") or ""),
+                password=str(body.get("password") or ""),
+            )
+            return JSONResponse(status_code=200, content=res)
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message, **exc.extra})
+
+    @app.post("/api/auth/resend-code")
+    async def api_auth_resend_code(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            res = svc.auth_service.resend_verification_code(str(body.get("email") or ""))
+            return JSONResponse(status_code=200, content=res)
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message, **exc.extra})
+
+    @app.post("/api/auth/verify-email")
+    async def api_auth_verify_email(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            res = svc.auth_service.verify_email(
+                str(body.get("email") or ""),
+                str(body.get("code") or ""),
+                device_label=_device_label_from_ua(request.headers.get("user-agent", "")),
+            )
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message, **exc.extra})
+        sess_tok = res.pop("session_token", "")
+        resp = JSONResponse(status_code=200, content=res)
+        if sess_tok:
+            resp.headers.append(
+                "Set-Cookie",
+                _build_cookie_header(
+                    SESSION_COOKIE_NAME,
+                    sess_tok,
+                    max_age=SESSION_TTL_DAYS * 86400,
+                    is_https=_req_is_https(request),
+                ),
+            )
+        return resp
+
+    @app.post("/api/auth/login-password")
+    async def api_auth_login_password(request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            res = svc.auth_service.login_with_password(
+                str(body.get("email") or ""),
+                str(body.get("password") or ""),
+                device_label=_device_label_from_ua(request.headers.get("user-agent", "")),
+            )
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message, **exc.extra})
+        sess_tok = res.pop("session_token", "")
+        resp = JSONResponse(status_code=200, content=res)
+        if sess_tok:
+            resp.headers.append(
+                "Set-Cookie",
+                _build_cookie_header(
+                    SESSION_COOKIE_NAME,
+                    sess_tok,
+                    max_age=SESSION_TTL_DAYS * 86400,
+                    is_https=_req_is_https(request),
+                ),
+            )
+        return resp
+
+    @app.get("/api/auth/oauth/{provider}/start")
+    async def api_auth_oauth_start(provider: str, request: Request):
+        link_uid = svc.try_resolve_user_id_soft(
+            authorization=request.headers.get("authorization", ""),
+            query_token=request.query_params.get("token", ""),
+            cookie_header=request.headers.get("cookie", ""),
+        )
+        try:
+            res = svc.auth_service.start_oauth(
+                provider,
+                request_origin=_req_origin(request),
+                link_user_id=link_uid,
+            )
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message, **exc.extra})
+        nonce = res.pop("nonce", "")
+        res.pop("state", None)
+        resp = JSONResponse(status_code=200, content=res)
+        if nonce:
+            resp.headers.append(
+                "Set-Cookie",
+                _build_cookie_header(
+                    OAUTH_NONCE_COOKIE_NAME,
+                    nonce,
+                    max_age=600,
+                    is_https=_req_is_https(request),
+                ),
+            )
+        return resp
+
+    async def _handle_oauth_callback_fastapi(request: Request, provider_hint: str = ""):
+        is_https = _req_is_https(request)
+        clear_nonce = _build_cookie_header(OAUTH_NONCE_COOKIE_NAME, "", max_age=0, is_https=is_https)
+        err_param = request.query_params.get("error_description") or request.query_params.get("error") or ""
+        if err_param:
+            html_doc = build_oauth_popup_html(ok=False, provider=provider_hint, error=err_param)
+            resp = HTMLResponse(content=html_doc, status_code=400)
+            resp.headers.append("Set-Cookie", clear_nonce)
+            return resp
+        cookies = _parse_cookies(request.headers.get("cookie", ""))
+        nonce_val = urllib.parse.unquote(cookies.get(OAUTH_NONCE_COOKIE_NAME, "")).strip()
+        try:
+            res = svc.auth_service.finish_oauth(
+                state=request.query_params.get("state", ""),
+                code=request.query_params.get("code", ""),
+                nonce_cookie=nonce_val,
+                provider_hint=provider_hint,
+                device_label=_device_label_from_ua(request.headers.get("user-agent", "")),
+            )
+        except AuthError as exc:
+            safe_code = _oauth_callback_http_status(exc.status_code)
+            resp = HTMLResponse(
+                content=build_oauth_popup_html(ok=False, provider=provider_hint, error=exc.message),
+                status_code=safe_code,
+            )
+            resp.headers.append("Set-Cookie", clear_nonce)
+            return resp
+        sess_tok = res.get("session_token", "")
+        resp = HTMLResponse(
+            content=build_oauth_popup_html(ok=True, provider=str(res.get("provider") or provider_hint)),
+            status_code=200,
+        )
+        resp.headers.append("Set-Cookie", clear_nonce)
+        if sess_tok:
+            resp.headers.append(
+                "Set-Cookie",
+                _build_cookie_header(
+                    SESSION_COOKIE_NAME,
+                    sess_tok,
+                    max_age=SESSION_TTL_DAYS * 86400,
+                    is_https=is_https,
+                ),
+            )
+        return resp
+
+    @app.get("/auth/callback")
+    @app.get("/auth/callback/")
+    async def api_auth_oauth_callback_generic(request: Request):
+        return await _handle_oauth_callback_fastapi(request, "")
+
+    @app.get("/api/auth/oauth/{provider}/callback")
+    async def api_auth_oauth_callback_provider(provider: str, request: Request):
+        return await _handle_oauth_callback_fastapi(request, provider)
+
+    @app.get("/api/auth/me")
+    async def api_auth_me(ctx: dict[str, Any] = Depends(require_auth)):
+        return svc.auth_me_payload(ctx)
+
+    @app.patch("/api/auth/me")
+    async def api_auth_update_me(request: Request, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para editar o perfil."})
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            updated = svc.auth_service.update_profile(str(user["id"]), name=str(body.get("name") or ""))
+            return {"ok": True, "user": updated}
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message})
+
+    @app.get("/api/auth/sessions")
+    async def api_auth_sessions(ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return {"sessions": []}
+        return {
+            "sessions": svc.auth_service.list_sessions(
+                str(user["id"]),
+                current_token=str(ctx.get("token") or ""),
+            )
+        }
+
+    @app.delete("/api/auth/sessions/{session_id}")
+    async def api_auth_revoke_session(session_id: str, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para gerenciar sessões."})
+        removed = svc.auth_service.revoke_session_by_id(str(user["id"]), session_id)
+        if not removed:
+            return JSONResponse(status_code=404, content={"erro": "Sessão não encontrada."})
+        return {"ok": True, "id": session_id}
+
+    @app.post("/api/auth/logout")
+    async def api_auth_logout(request: Request, ctx: dict[str, Any] = Depends(require_auth)):
+        tok = str(ctx.get("token") or "")
+        if tok.startswith(SESSION_TOKEN_PREFIX):
+            svc.auth_service.revoke_session_by_token(tok)
+        resp = JSONResponse(status_code=200, content={"ok": True})
+        resp.headers.append(
+            "Set-Cookie",
+            _build_cookie_header(SESSION_COOKIE_NAME, "", max_age=0, is_https=_req_is_https(request)),
+        )
+        return resp
+
+    @app.delete("/api/auth/providers/{provider}")
+    async def api_auth_unlink_provider(provider: str, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para desvincular provedores."})
+        try:
+            updated = svc.auth_service.unlink_provider(str(user["id"]), provider)
+            return {"ok": True, "user": updated}
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message})
+
+    # -- Integração GitHub Repositórios (Dia 7) -----------------------------
+
+    @app.get("/api/integrations/github/repos")
+    async def api_github_repos(
+        q: str = Query(default=""),
+        page: int = Query(default=1),
+        ctx: dict[str, Any] = Depends(require_auth),
+    ):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta e conecte o GitHub."})
+        try:
+            return svc.repo_linker.list_remote_repos(str(user["id"]), query=q, page=page)
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"erro": exc.message})
+
+    @app.get("/api/integrations/github/linked")
+    async def api_github_linked(ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return {"repos": []}
+        return {"repos": svc.repo_linker.list_linked_repos(str(user["id"]))}
+
+    @app.post("/api/integrations/github/link")
+    async def api_github_link(request: Request, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para vincular repositórios."})
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            rec = svc.repo_linker.link_repo(str(user["id"]), body)
+            return {"ok": True, "repo": rec}
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message})
+
+    @app.patch("/api/integrations/github/linked/{link_id}")
+    async def api_github_update_linked(link_id: str, request: Request, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para atualizar repositórios."})
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "JSON inválido."})
+        try:
+            rec = svc.repo_linker.update_linked_repo(str(user["id"]), link_id, body)
+            return {"ok": True, "repo": rec}
+        except AuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"ok": False, "erro": exc.message})
+
+    @app.delete("/api/integrations/github/linked/{link_id}")
+    async def api_github_unlink(link_id: str, ctx: dict[str, Any] = Depends(require_auth)):
+        user = ctx.get("user")
+        if not isinstance(user, dict):
+            return JSONResponse(status_code=403, content={"erro": "Entre com uma conta para desvincular repositórios."})
+        removed = svc.repo_linker.unlink_repo(str(user["id"]), link_id)
+        if not removed:
+            return JSONResponse(status_code=404, content={"erro": "Repositório vinculado não encontrado."})
+        return {"ok": True, "id": link_id}
 
     # -- Compatibilidade /ordem --------------------------------------------
 
@@ -2422,6 +3111,34 @@ def create_app(
     @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_auth)])
     async def api_cancel_task(task_id: str):
         code, data = svc.cancel_task(task_id)
+        return JSONResponse(status_code=code, content=data)
+
+    # -- Jobs em Segundo Plano (Dia 5) --------------------------------------
+
+    @app.get("/api/jobs", dependencies=[Depends(require_auth)])
+    async def api_list_jobs(active_only: bool = Query(default=False)):
+        return {"jobs": svc.list_jobs(active_only=active_only)}
+
+    @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
+    async def api_get_job(job_id: str):
+        job = svc.get_job(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"erro": "Job não encontrado."})
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/pause", dependencies=[Depends(require_auth)])
+    async def api_pause_job(job_id: str):
+        code, data = svc.pause_job(job_id)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/jobs/{job_id}/resume", dependencies=[Depends(require_auth)])
+    async def api_resume_job(job_id: str):
+        code, data = svc.resume_job(job_id)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_auth)])
+    async def api_cancel_job(job_id: str):
+        code, data = svc.cancel_job(job_id)
         return JSONResponse(status_code=code, content=data)
 
     # -- Mídia + HTTP Range -------------------------------------------------
@@ -2664,6 +3381,7 @@ def create_app(
         ok, _code, _err = svc.verify_auth(
             authorization=auth_hdr,
             query_token=query_tok,
+            cookie_header=websocket.headers.get("cookie", ""),
             client_ip=client_ip,
         )
         if not ok:
@@ -2703,6 +3421,7 @@ def create_app(
         ok, _code, _err = svc.verify_auth(
             authorization=auth_hdr,
             query_token=query_tok,
+            cookie_header=websocket.headers.get("cookie", ""),
             client_ip=client_ip,
         )
         if not ok:
@@ -2860,19 +3579,34 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         if not origin:
             return
         self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Credentials", "true")
         self.send_header("Vary", "Origin")
         if is_preflight:
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
         if (self.headers.get("Access-Control-Request-Private-Network") or "").lower() == "true":
             self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _req_is_https(self) -> bool:
+        return _is_https_request(
+            x_forwarded_proto=self.headers.get("X-Forwarded-Proto") or "",
+            origin=self.headers.get("Origin") or "",
+        )
+
+    def _req_origin(self) -> str:
+        return _request_origin_from_headers(
+            origin=self.headers.get("Origin") or "",
+            x_forwarded_proto=self.headers.get("X-Forwarded-Proto") or "",
+            x_forwarded_host=self.headers.get("X-Forwarded-Host") or "",
+            host=self.headers.get("Host") or "",
+        )
 
     def _send_bytes(
         self,
         code: int,
         data: bytes,
         mime: str,
-        extra_headers: dict[str, str] | None = None,
+        extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
     ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", mime)
@@ -2882,8 +3616,12 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
+        if isinstance(extra_headers, list):
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        elif isinstance(extra_headers, dict):
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         if data:
             self.wfile.write(data)
@@ -2896,21 +3634,32 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
 
-    def _send_json(self, code: int, payload: Any) -> None:
+    def _send_json(
+        self,
+        code: int,
+        payload: Any,
+        extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
+    ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(code, raw, "application/json; charset=utf-8")
+        self._send_bytes(code, raw, "application/json; charset=utf-8", extra_headers=extra_headers)
 
-    def _auth_or_401(self, query_token: str = "", body_token: str = "") -> bool:
-        ok, code, err = self.service.verify_auth(
+    def _auth_or_401(self, query_token: str = "", body_token: str = "") -> dict[str, Any] | None:
+        ok, code, err, ctx = self.service.resolve_auth_context(
             authorization=self.headers.get("Authorization") or "",
             query_token=query_token,
             body_token=body_token,
+            cookie_header=self.headers.get("Cookie") or "",
             client_ip=self._client_ip(),
+            method=self.command or "GET",
+            origin=self.headers.get("Origin") or "",
+            host=self.headers.get("Host") or "",
+            x_forwarded_host=self.headers.get("X-Forwarded-Host") or "",
+            x_requested_with=self.headers.get("X-Requested-With") or "",
         )
-        if not ok:
+        if not ok or ctx is None:
             self._send_json(code, {"erro": err})
-            return False
-        return True
+            return None
+        return ctx
 
     def _drain_request_body(self, max_bytes: int = 64 * 1024) -> None:
         """Consome corpo HTTP residual em rotas POST sem payload para preservar keep-alive."""
@@ -2952,6 +3701,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         ok, code, err = self.service.verify_auth(
             authorization=self.headers.get("Authorization") or "",
             query_token=q_tok,
+            cookie_header=self.headers.get("Cookie") or "",
             client_ip=self._client_ip(),
         )
         if not ok:
@@ -3027,6 +3777,7 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         ok, code, err = self.service.verify_auth(
             authorization=self.headers.get("Authorization") or "",
             query_token=q_tok,
+            cookie_header=self.headers.get("Cookie") or "",
             client_ip=self._client_ip(),
         )
         if not ok:
@@ -3128,8 +3879,151 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self._send_json(200, self.service.health_payload())
             return
 
+        # Rotas públicas de autenticação (Dia 7)
+        if path == "/api/auth/providers":
+            self._send_json(200, self.service.auth_service.providers_status(self._req_origin()))
+            return
+
+        if path.startswith("/api/auth/oauth/") and path.endswith("/start"):
+            provider = path[len("/api/auth/oauth/") : -len("/start")].strip("/")
+            link_uid = self.service.try_resolve_user_id_soft(
+                authorization=self.headers.get("Authorization") or "",
+                query_token=q_tok,
+                cookie_header=self.headers.get("Cookie") or "",
+            )
+            try:
+                res = self.service.auth_service.start_oauth(
+                    provider,
+                    request_origin=self._req_origin(),
+                    link_user_id=link_uid,
+                )
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message, **exc.extra})
+                return
+            nonce = res.pop("nonce", "")
+            res.pop("state", None)
+            hdrs: list[tuple[str, str]] = []
+            if nonce:
+                hdrs.append(
+                    (
+                        "Set-Cookie",
+                        _build_cookie_header(
+                            OAUTH_NONCE_COOKIE_NAME,
+                            nonce,
+                            max_age=600,
+                            is_https=self._req_is_https(),
+                        ),
+                    )
+                )
+            self._send_json(200, res, extra_headers=hdrs)
+            return
+
+        if (
+            path in {"/auth/callback", "/auth/callback/"}
+            or (path.startswith("/api/auth/oauth/") and path.endswith("/callback"))
+        ):
+            provider_hint = ""
+            if path.startswith("/api/auth/oauth/"):
+                provider_hint = path[len("/api/auth/oauth/") : -len("/callback")].strip("/")
+            is_https = self._req_is_https()
+            clear_nonce = _build_cookie_header(OAUTH_NONCE_COOKIE_NAME, "", max_age=0, is_https=is_https)
+            err_param = (query.get("error_description") or query.get("error") or [""])[0]
+            if err_param:
+                doc = build_oauth_popup_html(ok=False, provider=provider_hint, error=err_param)
+                self._send_bytes(
+                    400,
+                    doc.encode("utf-8"),
+                    "text/html; charset=utf-8",
+                    extra_headers=[("Set-Cookie", clear_nonce)],
+                )
+                return
+            cookies = _parse_cookies(self.headers.get("Cookie") or "")
+            nonce_val = urllib.parse.unquote(cookies.get(OAUTH_NONCE_COOKIE_NAME, "")).strip()
+            try:
+                res = self.service.auth_service.finish_oauth(
+                    state=(query.get("state") or [""])[0],
+                    code=(query.get("code") or [""])[0],
+                    nonce_cookie=nonce_val,
+                    provider_hint=provider_hint,
+                    device_label=_device_label_from_ua(self.headers.get("User-Agent") or ""),
+                )
+            except AuthError as exc:
+                safe_code = _oauth_callback_http_status(exc.status_code)
+                doc = build_oauth_popup_html(ok=False, provider=provider_hint, error=exc.message)
+                self._send_bytes(
+                    safe_code,
+                    doc.encode("utf-8"),
+                    "text/html; charset=utf-8",
+                    extra_headers=[("Set-Cookie", clear_nonce)],
+                )
+                return
+            sess_tok = str(res.get("session_token") or "")
+            hdrs = [("Set-Cookie", clear_nonce)]
+            if sess_tok:
+                hdrs.append(
+                    (
+                        "Set-Cookie",
+                        _build_cookie_header(
+                            SESSION_COOKIE_NAME,
+                            sess_tok,
+                            max_age=SESSION_TTL_DAYS * 86400,
+                            is_https=is_https,
+                        ),
+                    )
+                )
+            doc = build_oauth_popup_html(ok=True, provider=str(res.get("provider") or provider_hint))
+            self._send_bytes(200, doc.encode("utf-8"), "text/html; charset=utf-8", extra_headers=hdrs)
+            return
+
         if path.startswith("/api/"):
-            if not self._auth_or_401(query_token=q_tok):
+            auth_ctx = self._auth_or_401(query_token=q_tok)
+            if not auth_ctx:
+                return
+
+            if path == "/api/auth/me":
+                self._send_json(200, self.service.auth_me_payload(auth_ctx))
+                return
+            if path == "/api/auth/sessions":
+                user = auth_ctx.get("user")
+                if not isinstance(user, dict):
+                    self._send_json(200, {"sessions": []})
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "sessions": self.service.auth_service.list_sessions(
+                            str(user["id"]),
+                            current_token=str(auth_ctx.get("token") or ""),
+                        )
+                    },
+                )
+                return
+            if path == "/api/integrations/github/repos":
+                user = auth_ctx.get("user")
+                if not isinstance(user, dict):
+                    self._send_json(403, {"erro": "Entre com uma conta e conecte o GitHub."})
+                    return
+                try:
+                    page_num = int((query.get("page") or ["1"])[0] or "1")
+                except ValueError:
+                    page_num = 1
+                q_str = (query.get("q") or [""])[0]
+                try:
+                    res = self.service.repo_linker.list_remote_repos(
+                        str(user["id"]),
+                        query=q_str,
+                        page=page_num,
+                    )
+                    self._send_json(200, res)
+                except AuthError as exc:
+                    self._send_json(exc.status_code, {"erro": exc.message})
+                return
+            if path == "/api/integrations/github/linked":
+                user = auth_ctx.get("user")
+                if not isinstance(user, dict):
+                    self._send_json(200, {"repos": []})
+                    return
+                self._send_json(200, {"repos": self.service.repo_linker.list_linked_repos(str(user["id"]))})
                 return
 
             if path == "/api/conversations":
@@ -3223,6 +4117,19 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if path == "/api/schedules":
                 self._send_json(200, {"schedules": self.service.list_schedules()})
                 return
+            if path == "/api/jobs":
+                qs = urllib.parse.parse_qs(parsed.query)
+                active_only = (qs.get("active_only") or [""])[0].lower() in {"1", "true", "yes"}
+                self._send_json(200, {"jobs": self.service.list_jobs(active_only=active_only)})
+                return
+            if path.startswith("/api/jobs/"):
+                jid = urllib.parse.unquote(path[len("/api/jobs/") :]).strip("/")
+                job = self.service.get_job(jid)
+                if job is None:
+                    self._send_json(404, {"erro": "Job não encontrado."})
+                else:
+                    self._send_json(200, {"job": job})
+                return
             self._send_json(404, {"erro": "Rota não encontrada."})
             return
 
@@ -3268,7 +4175,128 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "id": ordem.id, "arquivo": str(destino)})
             return
 
-        if not self._auth_or_401():
+        # Rotas públicas de autenticação por e-mail/senha (Dia 7)
+        if path == "/api/auth/register-email":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                res = self.service.auth_service.register_email(
+                    str(payload.get("email") or ""),
+                    name=str(payload.get("name") or ""),
+                    password=str(payload.get("password") or ""),
+                )
+                self._send_json(200, res)
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message, **exc.extra})
+            return
+
+        if path == "/api/auth/resend-code":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                res = self.service.auth_service.resend_verification_code(str(payload.get("email") or ""))
+                self._send_json(200, res)
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message, **exc.extra})
+            return
+
+        if path == "/api/auth/verify-email":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                res = self.service.auth_service.verify_email(
+                    str(payload.get("email") or ""),
+                    str(payload.get("code") or ""),
+                    device_label=_device_label_from_ua(self.headers.get("User-Agent") or ""),
+                )
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message, **exc.extra})
+                return
+            sess_tok = str(res.pop("session_token", "") or "")
+            hdrs = (
+                [
+                    (
+                        "Set-Cookie",
+                        _build_cookie_header(
+                            SESSION_COOKIE_NAME,
+                            sess_tok,
+                            max_age=SESSION_TTL_DAYS * 86400,
+                            is_https=self._req_is_https(),
+                        ),
+                    )
+                ]
+                if sess_tok
+                else None
+            )
+            self._send_json(200, res, extra_headers=hdrs)
+            return
+
+        if path == "/api/auth/login-password":
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                res = self.service.auth_service.login_with_password(
+                    str(payload.get("email") or ""),
+                    str(payload.get("password") or ""),
+                    device_label=_device_label_from_ua(self.headers.get("User-Agent") or ""),
+                )
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message, **exc.extra})
+                return
+            sess_tok = str(res.pop("session_token", "") or "")
+            hdrs = (
+                [
+                    (
+                        "Set-Cookie",
+                        _build_cookie_header(
+                            SESSION_COOKIE_NAME,
+                            sess_tok,
+                            max_age=SESSION_TTL_DAYS * 86400,
+                            is_https=self._req_is_https(),
+                        ),
+                    )
+                ]
+                if sess_tok
+                else None
+            )
+            self._send_json(200, res, extra_headers=hdrs)
+            return
+
+        auth_ctx = self._auth_or_401()
+        if not auth_ctx:
+            return
+
+        if path == "/api/auth/logout":
+            self._drain_request_body()
+            tok = str(auth_ctx.get("token") or "")
+            if tok.startswith(SESSION_TOKEN_PREFIX):
+                self.service.auth_service.revoke_session_by_token(tok)
+            clear_cookie = _build_cookie_header(
+                SESSION_COOKIE_NAME,
+                "",
+                max_age=0,
+                is_https=self._req_is_https(),
+            )
+            self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", clear_cookie)])
+            return
+
+        if path == "/api/integrations/github/link":
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para vincular repositórios."})
+                return
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                rec = self.service.repo_linker.link_repo(str(user["id"]), payload)
+                self._send_json(200, {"ok": True, "repo": rec})
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message})
             return
 
         if path == "/api/conversations":
@@ -3482,24 +4510,66 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             self._send_json(code, data)
             return
 
-        self._send_json(404, {"erro": "Rota não encontrada."})
-
-    def do_DELETE(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlsplit(self.path)
-        path = parsed.path
-        if not self._auth_or_401():
-            return
-        if path.startswith("/api/schedules/"):
-            sid = urllib.parse.unquote(path[len("/api/schedules/") :]).strip("/")
-            code, data = self.service.delete_schedule(sid)
+        if path.startswith("/api/jobs/") and path.endswith("/pause"):
+            self._drain_request_body()
+            jid = urllib.parse.unquote(path[len("/api/jobs/") : -len("/pause")]).strip("/")
+            code, data = self.service.pause_job(jid)
             self._send_json(code, data)
             return
+
+        if path.startswith("/api/jobs/") and path.endswith("/resume"):
+            self._drain_request_body()
+            jid = urllib.parse.unquote(path[len("/api/jobs/") : -len("/resume")]).strip("/")
+            code, data = self.service.resume_job(jid)
+            self._send_json(code, data)
+            return
+
+        if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+            self._drain_request_body()
+            jid = urllib.parse.unquote(path[len("/api/jobs/") : -len("/cancel")]).strip("/")
+            code, data = self.service.cancel_job(jid)
+            self._send_json(code, data)
+            return
+
         self._send_json(404, {"erro": "Rota não encontrada."})
 
     def do_PATCH(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-        if not self._auth_or_401():
+        auth_ctx = self._auth_or_401()
+        if not auth_ctx:
+            return
+        if path == "/api/auth/me":
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para editar o perfil."})
+                return
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                updated = self.service.auth_service.update_profile(
+                    str(user["id"]),
+                    name=str(payload.get("name") or ""),
+                )
+                self._send_json(200, {"ok": True, "user": updated})
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message})
+            return
+        if path.startswith("/api/integrations/github/linked/"):
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para atualizar repositórios."})
+                return
+            link_id = urllib.parse.unquote(path[len("/api/integrations/github/linked/") :]).strip("/")
+            ok_body, payload = self._read_json_body()
+            if not ok_body or not isinstance(payload, dict):
+                return
+            try:
+                rec = self.service.repo_linker.update_linked_repo(str(user["id"]), link_id, payload)
+                self._send_json(200, {"ok": True, "repo": rec})
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message})
             return
         if path.startswith("/api/conversations/"):
             cid = path[len("/api/conversations/") :].strip("/")
@@ -3517,7 +4587,13 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-        if not self._auth_or_401():
+        auth_ctx = self._auth_or_401()
+        if not auth_ctx:
+            return
+        if path.startswith("/api/schedules/"):
+            sid = urllib.parse.unquote(path[len("/api/schedules/") :]).strip("/")
+            code, data = self.service.delete_schedule(sid)
+            self._send_json(code, data)
             return
         if path == "/api/conversations":
             self._send_json(200, self.service.delete_all_conversations())
@@ -3526,6 +4602,42 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             cid = path[len("/api/conversations/") :].strip("/")
             code, data = self.service.delete_conversation(cid)
             self._send_json(code, data)
+            return
+        if path.startswith("/api/auth/sessions/"):
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para gerenciar sessões."})
+                return
+            session_id = urllib.parse.unquote(path[len("/api/auth/sessions/") :]).strip("/")
+            removed = self.service.auth_service.revoke_session_by_id(str(user["id"]), session_id)
+            if not removed:
+                self._send_json(404, {"erro": "Sessão não encontrada."})
+                return
+            self._send_json(200, {"ok": True, "id": session_id})
+            return
+        if path.startswith("/api/auth/providers/"):
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para desvincular provedores."})
+                return
+            provider = urllib.parse.unquote(path[len("/api/auth/providers/") :]).strip("/")
+            try:
+                updated = self.service.auth_service.unlink_provider(str(user["id"]), provider)
+                self._send_json(200, {"ok": True, "user": updated})
+            except AuthError as exc:
+                self._send_json(exc.status_code, {"ok": False, "erro": exc.message})
+            return
+        if path.startswith("/api/integrations/github/linked/"):
+            user = auth_ctx.get("user")
+            if not isinstance(user, dict):
+                self._send_json(403, {"erro": "Entre com uma conta para desvincular repositórios."})
+                return
+            link_id = urllib.parse.unquote(path[len("/api/integrations/github/linked/") :]).strip("/")
+            removed = self.service.repo_linker.unlink_repo(str(user["id"]), link_id)
+            if not removed:
+                self._send_json(404, {"erro": "Repositório vinculado não encontrado."})
+                return
+            self._send_json(200, {"ok": True, "id": link_id})
             return
         self._send_json(404, {"erro": "Rota não encontrada."})
 

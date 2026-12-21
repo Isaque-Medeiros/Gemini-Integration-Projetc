@@ -204,8 +204,8 @@ class FastIntentRouter:
             match = FastRouteMatch(
                 kind="order",
                 order_dict={
-                    "tipo": "desktop_jarvis",
-                    "instrucao": "Tirar print da tela",
+                    "tipo": "captura_midia",
+                    "acao": "print",
                     "modelo": modelo,
                 },
                 explanation="Capturando print da tela (fast-path).",

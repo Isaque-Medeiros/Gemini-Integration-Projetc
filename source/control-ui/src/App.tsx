@@ -1,21 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Image as ImageIcon,
   MessageSquare,
   Monitor,
   Shield,
+  Sparkles,
   Square,
 } from 'lucide-react'
 import { ApiError, controlApi, getSavedToken, getWsUrl, saveToken } from './api'
+import { ActiveJobsTray } from './components/ActiveJobsTray'
+import { AuthGateView } from './components/AuthGateView'
 import { ChatView } from './components/ChatView'
 import { ClimoMascot } from './components/ClimoMascot'
-import { LiveStreamView } from './components/LiveStreamView'
-import { MediaGalleryView } from './components/MediaGalleryView'
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton'
-import { SecurityPanelView } from './components/SecurityPanelView'
-import { TimelineView } from './components/TimelineView'
-import { TokenPairGate } from './components/TokenPairGate'
+import { MotionProvider, useMotion } from './context/MotionContext'
+
+const LiveStreamView = lazy(() =>
+  import('./components/LiveStreamView').then((m) => ({ default: m.LiveStreamView })),
+)
+const MediaGalleryView = lazy(() =>
+  import('./components/MediaGalleryView').then((m) => ({ default: m.MediaGalleryView })),
+)
+const SecurityPanelView = lazy(() =>
+  import('./components/SecurityPanelView').then((m) => ({ default: m.SecurityPanelView })),
+)
+const TimelineView = lazy(() =>
+  import('./components/TimelineView').then((m) => ({ default: m.TimelineView })),
+)
 import {
   DEMO_MEDIA,
   DEMO_MESSAGES,
@@ -24,8 +36,11 @@ import {
   DEMO_SHIELD,
   DEMO_SKILLS,
   DEMO_TASKS,
+  DEMO_USER,
 } from './demoData'
 import type {
+  AuthUser,
+  BackgroundJob,
   BusEvent,
   ChatMessage,
   ClimoTask,
@@ -68,7 +83,17 @@ const NAV_ITEMS: Array<{ key: ViewKey; label: string; shortLabel: string; icon: 
   { key: 'security', label: 'Segurança & Modelos', shortLabel: 'Sistema', icon: Shield },
 ]
 
-export function App() {
+function ViewLoadingFallback() {
+  return (
+    <div className="bg-white border border-[#E4EAF3] rounded-2xl p-8 flex flex-col items-center justify-center gap-3 min-h-[240px]">
+      <ClimoMascot mood="thinking" size="md" interactive={false} label="Carregando tela" />
+      <span className="text-xs font-medium text-[#5A6B85]">Carregando painel...</span>
+    </div>
+  )
+}
+
+function AppContent() {
+  const { animationsEnabled, toggleAnimations, hydrateFromSettings } = useMotion()
   const [token, setToken] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search)
     const urlTok = params.get('token')
@@ -88,6 +113,8 @@ export function App() {
   })
   const [authError, setAuthError] = useState('')
   const [connecting, setConnecting] = useState(false)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+  const [authMethod, setAuthMethod] = useState('')
 
   const [view, setView] = useState<ViewKey>(() => {
     const params = new URLSearchParams(window.location.search)
@@ -106,6 +133,7 @@ export function App() {
   const [demoMessagesByConv, setDemoMessagesByConv] = useState<Record<string, ChatMessage[]>>({})
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [tasks, setTasks] = useState<ClimoTask[]>([])
+  const [jobs, setJobs] = useState<BackgroundJob[]>([])
   const [media, setMedia] = useState<MediaArtifact[]>([])
   const [skills, setSkills] = useState<SkillItem[]>([])
   const [models, setModels] = useState<ModelsStatus | null>(null)
@@ -130,6 +158,7 @@ export function App() {
       settingsRes,
       skillsRes,
       shieldRes,
+      jobsRes,
     ] = await Promise.all([
       controlApi.health(),
       controlApi.listConversations(tok),
@@ -139,6 +168,7 @@ export function App() {
       controlApi.getSettings(tok),
       controlApi.listSkills(tok),
       controlApi.getShield(tok),
+      controlApi.listJobs(tok).catch(() => ({ jobs: [] })),
     ])
 
     const tabs = convListRes.conversations || []
@@ -157,13 +187,26 @@ export function App() {
     setVersion(healthRes.versao || '3.3.0')
     setMessages(chatRes.messages || [])
     setTasks(tasksRes.tasks || [])
+    setJobs(jobsRes.jobs || [])
     setMedia(mediaRes.media || [])
     setModels(modelsRes)
     setSettings(settingsRes)
     setSkills(skillsRes.skills || [])
     setShield(shieldRes.shield || null)
+    hydrateFromSettings(settingsRes.animations_enabled)
     if (settingsRes.default_model) {
       setSelectedModel(settingsRes.default_model)
+    }
+  }, [hydrateFromSettings])
+
+  const refreshAuthMe = useCallback(async (tok: string = '') => {
+    try {
+      const me = await controlApi.authMe(tok)
+      setAuthUser(me.user || null)
+      setAuthMethod(me.auth_method || '')
+      return me
+    } catch {
+      return null
     }
   }, [])
 
@@ -175,6 +218,7 @@ export function App() {
         await loadAll(candidateToken)
         saveToken(candidateToken)
         setToken(candidateToken)
+        await refreshAuthMe(candidateToken)
         setAuthReady(true)
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 429)) {
@@ -187,14 +231,57 @@ export function App() {
         setConnecting(false)
       }
     },
-    [loadAll],
+    [loadAll, refreshAuthMe],
   )
+
+  const handleSessionAuthenticated = useCallback(
+    async (knownUser?: AuthUser | null) => {
+      setConnecting(true)
+      setAuthError('')
+      try {
+        await loadAll('')
+        if (knownUser !== undefined) {
+          setAuthUser(knownUser)
+        } else {
+          await refreshAuthMe('')
+        }
+        saveToken('')
+        setToken('')
+        setAuthReady(true)
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Falha ao carregar sessão autenticada.')
+        setAuthReady(false)
+      } finally {
+        setConnecting(false)
+      }
+    },
+    [loadAll, refreshAuthMe],
+  )
+
+  const handleLogout = useCallback(async () => {
+    if (!demoMode) {
+      try {
+        await controlApi.authLogout(token)
+      } catch {
+        // limpa estado local mesmo se servidor estiver offline
+      }
+    }
+    saveToken('')
+    setToken('')
+    setAuthUser(null)
+    setAuthMethod('')
+    setDemoMode(false)
+    setAuthReady(false)
+    setWsConnected(false)
+  }, [demoMode, token])
 
   const enterDemoMode = useCallback(() => {
     const nowIso = new Date().toISOString()
     setDemoMode(true)
     setAuthReady(true)
     setWsConnected(true)
+    setAuthUser(DEMO_USER)
+    setAuthMethod('google')
     setConversations([
       {
         id: 'default',
@@ -224,7 +311,22 @@ export function App() {
     }
     if (token) {
       void tryConnect(token)
+      return
     }
+    // Tenta restaurar sessão HttpOnly existente (ex.: login por Gmail/OAuth)
+    void (async () => {
+      try {
+        const me = await controlApi.authMe('')
+        if (me && me.authenticated) {
+          setAuthUser(me.user || null)
+          setAuthMethod(me.auth_method || '')
+          await loadAll('')
+          setAuthReady(true)
+        }
+      } catch {
+        // Sem sessão ativa — permanece no AuthGateView
+      }
+    })()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyBusEvent = useCallback(
@@ -237,6 +339,21 @@ export function App() {
       }
       if (type === 'screen.shield_changed') {
         setShield(data as unknown as ShieldState)
+        return
+      }
+      if (type === 'job.updated') {
+        const job = data.job as BackgroundJob | undefined
+        if (job && job.id) {
+          setJobs((prev) => {
+            const idx = prev.findIndex((j) => j.id === job.id)
+            if (idx >= 0) {
+              const next = [...prev]
+              next[idx] = job
+              return next
+            }
+            return [job, ...prev]
+          })
+        }
         return
       }
       if (type === 'chat.delta') {
@@ -367,7 +484,7 @@ export function App() {
   )
 
   useEffect(() => {
-    if (!authReady || !token || demoMode) return
+    if (!authReady || demoMode) return
     let active = true
     let retryTimer: number | undefined
 
@@ -717,6 +834,33 @@ export function App() {
     setTasks(res.tasks || [])
   }
 
+  const handlePauseJob = async (jobId: string) => {
+    if (demoMode) {
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: 'paused', stage: 'Pausado' } : j)))
+      return
+    }
+    const res = await controlApi.pauseJob(token, jobId)
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)))
+  }
+
+  const handleResumeJob = async (jobId: string) => {
+    if (demoMode) {
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: 'running', stage: 'Em execução' } : j)))
+      return
+    }
+    const res = await controlApi.resumeJob(token, jobId)
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)))
+  }
+
+  const handleCancelJob = async (jobId: string) => {
+    if (demoMode) {
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled', stage: 'Cancelado' } : j)))
+      return
+    }
+    const res = await controlApi.cancelJob(token, jobId)
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)))
+  }
+
   const handleUpdateSettings = async (patch: SettingsUpdatePayload) => {
     if (demoMode) {
       setSettings((prev) => {
@@ -728,6 +872,7 @@ export function App() {
           modo_seguranca:
             (patch.seguranca_restrita ?? base.seguranca_restrita) ? 'Restrito' : 'Autônomo',
           token_economy_modo: patch.token_economy_modo ?? base.token_economy_modo,
+          animations_enabled: patch.animations_enabled ?? base.animations_enabled,
           host: nextHost,
           has_gemini_key: patch.gemini_api_key ? true : base.has_gemini_key,
           has_deepseek_key: patch.deepseek_api_key ? true : base.has_deepseek_key,
@@ -776,8 +921,9 @@ export function App() {
 
   if (!authReady) {
     return (
-      <TokenPairGate
-        onConnect={tryConnect}
+      <AuthGateView
+        onConnectToken={tryConnect}
+        onAuthenticated={handleSessionAuthenticated}
         onEnterDemo={enterDemoMode}
         error={authError}
         connecting={connecting}
@@ -788,9 +934,13 @@ export function App() {
   const activeNav = NAV_ITEMS.find((n) => n.key === view) || NAV_ITEMS[0]
 
   return (
-    <div className="min-h-screen bg-[#F4F7FC] flex flex-col lg:flex-row">
+    <div
+      className={`bg-[#F4F7FC] flex flex-col lg:flex-row ${
+        view === 'chat' ? 'h-dvh overflow-hidden' : 'min-h-dvh lg:h-dvh lg:overflow-hidden'
+      }`}
+    >
       {/* Sidebar Desktop (256px) */}
-      <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-[#E4EAF3] flex-col">
+      <aside className="hidden lg:flex w-64 shrink-0 bg-white border-r border-[#E4EAF3] flex-col lg:h-full">
         <div className="h-14 px-5 border-b border-[#E4EAF3] flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5">
             <ClimoMascot
@@ -854,12 +1004,31 @@ export function App() {
               {shield?.ativo ? 'Ativo' : 'Liberado'}
             </span>
           </div>
+          {authUser && (
+            <div className="pt-2.5 mt-1 border-t border-[#E4EAF3] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#0B1B33] truncate">{authUser.name}</div>
+                <div className="text-[11px] text-[#5A6B85] truncate">{authUser.email}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="text-[11px] font-semibold text-[#5A6B85] hover:text-[#DC2626] shrink-0 cursor-pointer"
+              >
+                Sair
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
       {/* Área Principal */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-13 lg:h-14 bg-white/95 backdrop-blur-md border-b border-[#E4EAF3] px-4 sm:px-6 flex items-center justify-between gap-3">
+      <div
+        className={`flex-1 flex flex-col min-w-0 ${
+          view === 'chat' ? 'min-h-0 h-full' : 'min-h-dvh lg:min-h-0 lg:h-full'
+        }`}
+      >
+        <header className="sticky top-0 z-30 h-13 lg:h-14 shrink-0 bg-white/95 backdrop-blur-md border-b border-[#E4EAF3] px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden shrink-0">
               <ClimoMascot
@@ -878,6 +1047,27 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !animationsEnabled
+                toggleAnimations()
+                if (authReady && !demoMode) {
+                  void controlApi.updateSettings(token, { animations_enabled: next }).catch(() => {})
+                }
+              }}
+              aria-pressed={animationsEnabled}
+              aria-label={animationsEnabled ? 'Desativar animações' : 'Ativar animações'}
+              title={animationsEnabled ? 'Animações ON (toque para modo leve)' : 'Animações OFF (modo leve)'}
+              className={`min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                animationsEnabled
+                  ? 'bg-[#EEF4FF] border-[#DCE8FF] text-[#0A5CFF]'
+                  : 'bg-white border-[#E4EAF3] text-[#7A8AA3] hover:text-[#0B1B33]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{animationsEnabled ? 'Animado' : 'Leve'}</span>
+            </button>
             <PWAInstallButton compact />
             <span
               className={`lg:hidden font-mono text-[11px] font-semibold ${
@@ -899,10 +1089,18 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 overflow-y-auto">
-          <div className="max-w-7xl mx-auto h-full">
+        <main
+          className={`flex-1 min-h-0 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 ${
+            view === 'chat' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'
+          }`}
+        >
+          <div
+            className={`max-w-7xl w-full mx-auto ${
+              view === 'chat' ? 'flex-1 min-h-0 flex flex-col' : ''
+            }`}
+          >
             {demoMode && (
-              <div className="mb-3 bg-[#EEF4FF] border border-[#DCE8FF] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0B1B33]">
+              <div className="mb-3 shrink-0 bg-[#EEF4FF] border border-[#DCE8FF] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0B1B33]">
                 <span>
                   <strong className="text-[#0A5CFF]">Modo Preview Interativo:</strong> você está vendo a interface exata que abre no Windows e no celular.
                 </span>
@@ -919,7 +1117,7 @@ export function App() {
               </div>
             )}
             {view === 'chat' && (
-              <div className="space-y-3 h-[calc(100dvh-9.2rem)] lg:h-[calc(100vh-6.8rem)] min-h-[460px] flex flex-col">
+              <div className="space-y-3 flex-1 min-h-0 flex flex-col">
                 {settings && settings.ai_configured === false && (
                   <div className="bg-[#FFF7E6] border border-[#FCD34D] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
                     <div className="text-xs sm:text-sm text-[#78350F]">
@@ -936,6 +1134,12 @@ export function App() {
                     </button>
                   </div>
                 )}
+                <ActiveJobsTray
+                  jobs={jobs}
+                  onPause={handlePauseJob}
+                  onResume={handleResumeJob}
+                  onCancel={handleCancelJob}
+                />
                 <div className="flex-1 min-h-0">
                   <ChatView
                     token={token}
@@ -976,69 +1180,83 @@ export function App() {
             )}
 
             {view === 'live' && (
-              <LiveStreamView
-                token={token}
-                shield={shield}
-                segurancaRestrita={Boolean(settings?.seguranca_restrita)}
-                demoMode={demoMode}
-                onMediaCreated={(item) => {
-                  setMedia((prev) => [item, ...prev.filter((m) => m.name !== item.name)])
-                }}
-                onOpenMedia={(item) => {
-                  setSelectedMedia(item)
-                  setView('media')
-                }}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <LiveStreamView
+                  token={token}
+                  shield={shield}
+                  segurancaRestrita={Boolean(settings?.seguranca_restrita)}
+                  demoMode={demoMode}
+                  onMediaCreated={(item) => {
+                    setMedia((prev) => [item, ...prev.filter((m) => m.name !== item.name)])
+                  }}
+                  onOpenMedia={(item) => {
+                    setSelectedMedia(item)
+                    setView('media')
+                  }}
+                />
+              </Suspense>
             )}
 
             {view === 'timeline' && (
-              <TimelineView
-                token={token}
-                tasks={tasks}
-                selectedTaskId={selectedTaskId}
-                onSelectTask={setSelectedTaskId}
-                onCancelTask={handleCancelTask}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <TimelineView
+                  token={token}
+                  tasks={tasks}
+                  selectedTaskId={selectedTaskId}
+                  onSelectTask={setSelectedTaskId}
+                  onCancelTask={handleCancelTask}
+                />
+              </Suspense>
             )}
 
             {view === 'media' && (
-              <MediaGalleryView
-                token={token}
-                media={media}
-                selectedMedia={selectedMedia}
-                onSelectMedia={setSelectedMedia}
-                onRefresh={async () => {
-                  if (demoMode) return
-                  const res = await controlApi.listMedia(token)
-                  setMedia(res.media || [])
-                }}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <MediaGalleryView
+                  token={token}
+                  media={media}
+                  selectedMedia={selectedMedia}
+                  onSelectMedia={setSelectedMedia}
+                  onRefresh={async () => {
+                    if (demoMode) return
+                    const res = await controlApi.listMedia(token)
+                    setMedia(res.media || [])
+                  }}
+                />
+              </Suspense>
             )}
 
             {view === 'security' && (
-              <SecurityPanelView
-                token={token}
-                demoMode={demoMode}
-                settings={settings}
-                shield={shield}
-                models={models}
-                skills={skills}
-                runningTasks={runningTasks}
-                onUpdateSettings={handleUpdateSettings}
-                onRefreshSettings={async () => {
-                  if (demoMode || !token) return
-                  const updated = await controlApi.getSettings(token)
-                  setSettings(updated)
-                }}
-                onUnlockShield={handleUnlockShield}
-                onLockShield={handleLockShield}
-                onCancelTask={handleCancelTask}
-                onDisconnect={() => {
-                  saveToken('')
-                  setToken('')
-                  setAuthReady(false)
-                }}
-              />
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <SecurityPanelView
+                  token={token}
+                  demoMode={demoMode}
+                  settings={settings}
+                  shield={shield}
+                  models={models}
+                  skills={skills}
+                  runningTasks={runningTasks}
+                  user={authUser}
+                  authMethod={authMethod}
+                  onUserChange={setAuthUser}
+                  onRefreshAuth={async () => {
+                    if (demoMode) return
+                    await refreshAuthMe(token)
+                  }}
+                  onLogout={handleLogout}
+                  onUpdateSettings={handleUpdateSettings}
+                  onRefreshSettings={async () => {
+                    if (demoMode) return
+                    const updated = await controlApi.getSettings(token)
+                    setSettings(updated)
+                  }}
+                  onUnlockShield={handleUnlockShield}
+                  onLockShield={handleLockShield}
+                  onCancelTask={handleCancelTask}
+                  onDisconnect={() => {
+                    void handleLogout()
+                  }}
+                />
+              </Suspense>
             )}
           </div>
         </main>
@@ -1076,6 +1294,14 @@ export function App() {
       </nav>
       <OfflineIndicator />
     </div>
+  )
+}
+
+export function App() {
+  return (
+    <MotionProvider>
+      <AppContent />
+    </MotionProvider>
   )
 }
 

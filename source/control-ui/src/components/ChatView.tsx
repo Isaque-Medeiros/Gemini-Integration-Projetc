@@ -18,6 +18,7 @@ import {
   Monitor,
   Pencil,
   Plus,
+  Search,
   Square,
   Terminal,
   Trash2,
@@ -27,8 +28,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import { controlApi, getWsUrl, mediaUrlWithToken } from '../api'
+import { useMotion } from '../context/MotionContext'
+import { useAudioLevelMeter, useTypingGaze } from '../hooks/useTypingGaze'
 import type { ChatMessage, ClimoTask, ConversationTab, MediaArtifact, VoiceSafety } from '../types'
 import { ClimoMascot, type ClimoMascotMood } from './ClimoMascot'
+import { SmartFilterBar } from './SmartFilterBar'
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string
@@ -151,6 +155,13 @@ export function ChatView({
   const [capturingPrint, setCapturingPrint] = useState(false)
   const [recordingClip, setRecordingClip] = useState(false)
   const [quickCaptureNotice, setQuickCaptureNotice] = useState('')
+  const [showChatFilter, setShowChatFilter] = useState(false)
+  const [chatQuery, setChatQuery] = useState('')
+  const [chatChip, setChatChip] = useState<'all' | 'media' | 'opinion' | 'actions' | 'errors'>('all')
+
+  const { animationsEnabled } = useMotion()
+  const { gaze, isTyping, updateFromTextarea, handleTypingBlur } = useTypingGaze(animationsEnabled)
+  const audioLevel = useAudioLevelMeter(listening, animationsEnabled)
 
   const endRef = useRef<HTMLDivElement>(null)
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null)
@@ -235,12 +246,65 @@ export function ChatView({
       ? 'Transcrevendo áudio...'
       : sending || hasRunningTask
         ? 'Executando no seu Windows agora...'
-        : 'Online — envie texto, voz ou abra a tela ao vivo'
+        : isTyping
+          ? 'Acompanhando o que você digita...'
+          : 'Online — envie texto, voz ou abra a tela ao vivo'
 
   const filteredDrawerMedia = useMemo(() => {
     if (drawerTab === 'all') return media
     return media.filter((m) => m.kind === drawerTab)
   }, [media, drawerTab])
+
+  const chatCounts = useMemo(() => {
+    let mediaCount = 0
+    let opinionCount = 0
+    let actionsCount = 0
+    let errorsCount = 0
+    for (const m of messages) {
+      const linked = m.task_id ? tasksMap[m.task_id] : undefined
+      const st = linked?.status || m.status || ''
+      const hasMedia =
+        (linked?.media && linked.media.some((item) => item.url)) ||
+        (linked?.steps && linked.steps.some((step) => Boolean(step.thumbnail)))
+      if (hasMedia) mediaCount += 1
+      if (m.intent_mode === 'chat_opinion' || m.intent_mode === 'conversation') opinionCount += 1
+      if (m.task_id || m.order) actionsCount += 1
+      if (m.error || st === 'ERRO' || st === 'TIMEOUT') errorsCount += 1
+    }
+    return {
+      all: messages.length,
+      media: mediaCount,
+      opinion: opinionCount,
+      actions: actionsCount,
+      errors: errorsCount,
+    }
+  }, [messages, tasksMap])
+
+  const filteredMessages = useMemo(() => {
+    const q = chatQuery.trim().toLowerCase()
+    if (!q && chatChip === 'all') return messages
+    return messages.filter((m) => {
+      const linked = m.task_id ? tasksMap[m.task_id] : undefined
+      const st = linked?.status || m.status || ''
+      const hasMedia =
+        (linked?.media && linked.media.some((item) => item.url)) ||
+        (linked?.steps && linked.steps.some((step) => Boolean(step.thumbnail)))
+      if (chatChip === 'media' && !hasMedia) return false
+      if (chatChip === 'opinion' && m.intent_mode !== 'chat_opinion' && m.intent_mode !== 'conversation') {
+        return false
+      }
+      if (chatChip === 'actions' && !m.task_id && !m.order) return false
+      if (chatChip === 'errors' && !m.error && st !== 'ERRO' && st !== 'TIMEOUT') return false
+      if (!q) return true
+      return (
+        (m.text || '').toLowerCase().includes(q) ||
+        (m.engine || '').toLowerCase().includes(q) ||
+        (m.modelo || '').toLowerCase().includes(q) ||
+        (linked?.sumario || '').toLowerCase().includes(q) ||
+        (linked?.id || '').toLowerCase().includes(q)
+      )
+    })
+  }, [messages, tasksMap, chatQuery, chatChip])
 
   const speakShortText = async (textToSpeak: string) => {
     const clean = textToSpeak.trim()
@@ -550,18 +614,46 @@ export function ChatView({
       {/* Cabeçalho vivo estilo Gemini / AI Studio */}
       <div className="px-3.5 sm:px-5 py-2.5 border-b border-[#E4EAF3] bg-[#F8FAFF] flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
-          <ClimoMascot mood={headerMood} size="sm" label="Rosto animado do Climo" />
+          <ClimoMascot
+            mood={headerMood}
+            size="sm"
+            gaze={gaze}
+            audioLevel={audioLevel}
+            label="Rosto animado do Climo"
+          />
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-[#0B1B33] leading-tight">
               Climo
             </h2>
-            <p className="text-[11px] sm:text-xs text-[#5A6B85] truncate">
-              {statusLine}
+            <p className="text-[11px] sm:text-xs text-[#5A6B85] truncate flex items-center gap-1.5">
+              <span className="truncate">{statusLine}</span>
+              {(sending || isTyping) && !listening && !transcribing && (
+                <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                  <span className="w-1 h-1 rounded-full bg-[#0A5CFF] climo-typing-dot" />
+                  <span className="w-1 h-1 rounded-full bg-[#0A5CFF] climo-typing-dot climo-typing-dot-2" />
+                  <span className="w-1 h-1 rounded-full bg-[#0A5CFF] climo-typing-dot climo-typing-dot-3" />
+                </span>
+              )}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setShowChatFilter((v) => !v)}
+            aria-expanded={showChatFilter}
+            aria-label="Buscar e filtrar mensagens"
+            className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              showChatFilter || chatQuery.trim() || chatChip !== 'all'
+                ? 'bg-[#EEF4FF] border-[#0A5CFF] text-[#0047E0]'
+                : 'bg-white border-[#DCE8FF] text-[#0B1B33] hover:bg-[#EEF4FF]'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Buscar</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowLivePeek((v) => !v)}
@@ -741,9 +833,10 @@ export function ChatView({
             }}
             className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-[#BFD4FF] bg-white hover:bg-[#EEF4FF] text-xs font-semibold text-[#0A5CFF] transition-colors cursor-pointer"
             title="Criar nova aba de conversa"
+            aria-label="Criar nova aba de conversa"
           >
             <Plus className="w-3.5 h-3.5" />
-            Nova aba
+            <span className="hidden sm:inline">Nova aba</span>
           </button>
         </div>
 
@@ -778,6 +871,29 @@ export function ChatView({
           </button>
         </div>
       </div>
+
+      {/* Busca e filtragem inteligente do chat */}
+      {showChatFilter && (
+        <div className="px-3 sm:px-4 py-2.5 border-b border-[#E4EAF3] bg-[#F8FAFF]">
+          <SmartFilterBar
+            compact
+            query={chatQuery}
+            onQueryChange={setChatQuery}
+            placeholder="Buscar mensagem, motor, modelo ou ID..."
+            activeChip={chatChip}
+            onChipChange={(v) => setChatChip(v as typeof chatChip)}
+            chips={[
+              { value: 'all', label: 'Todas', count: chatCounts.all },
+              { value: 'media', label: 'Com mídia', count: chatCounts.media },
+              { value: 'opinion', label: 'Opinião', count: chatCounts.opinion },
+              { value: 'actions', label: 'Ações', count: chatCounts.actions },
+              { value: 'errors', label: 'Erros', count: chatCounts.errors },
+            ]}
+            resultCount={filteredMessages.length}
+            totalCount={messages.length}
+          />
+        </div>
+      )}
 
       {/* Confirmação inline segura (sem window.confirm) */}
       {confirmAction && (
@@ -946,7 +1062,7 @@ export function ChatView({
                     className="w-36 shrink-0 rounded-xl border border-[#DCE8FF] bg-white hover:border-[#0A5CFF] overflow-hidden text-left cursor-pointer transition-colors"
                   >
                     {item.kind === 'image' ? (
-                      <img src={src} alt={item.name} className="w-full h-20 object-cover" />
+                      <img src={src} alt={item.name} loading="lazy" decoding="async" className="w-full h-20 object-cover" />
                     ) : item.kind === 'video' ? (
                       <div className="w-full h-20 bg-[#0B1B33] text-white flex flex-col items-center justify-center gap-1">
                         <Film className="w-5 h-5 text-[#49D6FF]" />
@@ -990,6 +1106,8 @@ export function ChatView({
               <ClimoMascot
                 mood={headerMood}
                 size="xl"
+                gaze={gaze}
+                audioLevel={audioLevel}
                 label="Toque no Climo para interagir"
               />
             </div>
@@ -1013,8 +1131,28 @@ export function ChatView({
               ))}
             </div>
           </div>
+        ) : filteredMessages.length === 0 ? (
+          <div className="max-w-md mx-auto my-10 text-center space-y-2.5">
+            <Search className="w-7 h-7 text-[#0A5CFF] opacity-70 mx-auto" />
+            <div className="text-sm font-semibold text-[#0B1B33]">
+              Nenhuma mensagem corresponde ao filtro
+            </div>
+            <p className="text-xs text-[#5A6B85]">
+              Tente outro termo ou limpe a busca para ver toda a conversa.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setChatQuery('')
+                setChatChip('all')
+              }}
+              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#EEF4FF] text-[#0A5CFF] text-xs font-semibold hover:bg-[#DCE8FF] cursor-pointer"
+            >
+              Limpar filtro
+            </button>
+          </div>
         ) : (
-          messages.map((msg) => {
+          filteredMessages.map((msg) => {
             const isUser = msg.role === 'user'
             const linkedTask = msg.task_id ? tasksMap[msg.task_id] : undefined
             const activeState = linkedTask?.state
@@ -1035,11 +1173,11 @@ export function ChatView({
             return (
               <div
                 key={msg.id}
-                className={`flex items-start gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+                className={`flex items-start gap-2.5 sm:gap-3 climo-msg-in cv-auto ${isUser ? 'justify-end' : 'justify-start'}`}
               >
                 {!isUser && (
                   <div className="pt-0.5 shrink-0">
-                    <ClimoMascot mood={msgMood} size="xs" label="Climo" />
+                    <ClimoMascot mood={msgMood} size="xs" interactive={false} label="Climo" />
                   </div>
                 )}
 
@@ -1183,6 +1321,8 @@ export function ChatView({
                                 <img
                                   src={mediaUrlWithToken(st.thumbnail, token)}
                                   alt={`Passo ${st.step}`}
+                                  loading="lazy"
+                                  decoding="async"
                                   className="w-16 h-11 object-cover"
                                 />
                               </button>
@@ -1231,6 +1371,8 @@ export function ChatView({
                                 <img
                                   src={src}
                                   alt={m.name}
+                                  loading="lazy"
+                                  decoding="async"
                                   className="w-full h-44 object-cover"
                                 />
                               </button>
@@ -1337,11 +1479,25 @@ export function ChatView({
       )}
 
       {(listening || transcribing || voiceError) && (
-        <div className="px-4 py-2 border-t border-[#E4EAF3] bg-[#EEF4FF]/70 flex items-center justify-between text-xs">
+        <div className="px-4 py-2 border-t border-[#E4EAF3] bg-[#EEF4FF]/70 flex items-center justify-between gap-3 text-xs">
           {listening ? (
-            <span className="text-[#0047E0] font-semibold">
-              Gravando comando de voz (pt-BR)... toque no microfone para concluir.
-            </span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
+                {[0.55, 1.0, 0.72, 0.88, 0.48].map((mult, idx) => (
+                  <span
+                    key={idx}
+                    className="w-1 rounded-full bg-[#0A5CFF] origin-bottom transition-transform duration-75"
+                    style={{
+                      height: '16px',
+                      transform: `scaleY(${Math.max(0.22, Math.min(1, audioLevel * mult + 0.14)).toFixed(2)})`,
+                    }}
+                  />
+                ))}
+              </div>
+              <span className="text-[#0047E0] font-semibold truncate">
+                Ouvindo você (pt-BR)... toque no microfone para concluir.
+              </span>
+            </div>
           ) : transcribing ? (
             <span className="text-[#0047E0] font-semibold">Transcrevendo áudio no servidor...</span>
           ) : (
@@ -1353,7 +1509,7 @@ export function ChatView({
       {/* Barra de entrada com alvos >= 44px e atalho direto de Print */}
       <form
         onSubmit={submitText}
-        className="p-2.5 sm:p-3.5 border-t border-[#E4EAF3] bg-[#F8FAFF] flex items-end gap-2"
+        className="shrink-0 p-2.5 sm:p-3.5 border-t border-[#E4EAF3] bg-[#F8FAFF] flex items-end gap-2"
       >
         <button
           type="button"
@@ -1384,14 +1540,22 @@ export function ChatView({
         <textarea
           rows={1}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value)
+            updateFromTextarea(e.currentTarget)
+          }}
+          onSelect={(e) => updateFromTextarea(e.currentTarget)}
+          onKeyUp={(e) => updateFromTextarea(e.currentTarget)}
+          onFocus={(e) => updateFromTextarea(e.currentTarget)}
+          onBlur={handleTypingBlur}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
+              handleTypingBlur()
               void submitText(e)
             }
           }}
-          placeholder="Converse com o Climo ou peça uma ação..."
+          placeholder="Converse ou peça uma ação..."
           className="flex-1 min-h-[44px] max-h-28 resize-none bg-white border border-[#DCE8FF] rounded-xl px-3.5 py-2.5 text-sm text-[#0B1B33] focus:outline-none focus:border-[#0A5CFF] focus:ring-2 focus:ring-[#0A5CFF]/20"
         />
 

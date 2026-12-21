@@ -425,10 +425,10 @@ Integre rotas /api/auth/* e /api/integrations/github/* em control_server.py (Fas
 ## 2. Checklist de Acompanhamento
 
 - [x] **Pré-requisito concluído no pull + UI:** Abas de conversa, criar nova aba, renomear inline, limpar conversa e excluir aba/todo o histórico (`control_server.py` + `api.ts` + `App.tsx` + `ChatView.tsx`).
-- [ ] **Dia 1:** Launcher rápido + `SendInput`/relativo/`scancode` + loop reativo em cima do `stream_server.py`.
-- [ ] **Dia 2:** `ScreenScene` + `IntentVisualGrounder` em cima do `vision_som.py`.
-- [ ] **Dia 3:** `QuotaLedger` (429/cota/`Retry-After`) + `MultiModelOrchestrator` (vários modelos/tarefa; só para se nenhum tiver cota).
-- [ ] **Dia 4:** ACK < 50 ms + streaming `chat.delta` + `fast_router.py` + UI otimista sem round-trip extra.
-- [ ] **Dia 5:** Pensamento livre/opinião estruturada + `BackgroundJobPool` paralelo com locks por recurso + `ActiveJobsTray`.
-- [ ] **Dia 6:** Evoluir `ClimoMascot` (olhos seguem digitação + orelhinha de áudio) + toggle de animações + filtros/busca + code-splitting leve p/ Galaxy A16 Lite.
-- [ ] **Dia 7:** Login Gmail verificado + OAuth2 PKCE (Google/Microsoft/GitHub) + vínculo de repositórios GitHub.
+- [x] **Dia 1:** Launcher rápido + `SendInput`/relativo/`scancode` + loop reativo em cima do `stream_server.py`.
+- [x] **Dia 2:** `ScreenScene` + `IntentVisualGrounder` em cima do `vision_som.py`.
+- [x] **Dia 3:** `QuotaLedger` (429/cota/`Retry-After`) + `MultiModelOrchestrator` (vários modelos/tarefa; só para se nenhum tiver cota).
+- [x] **Dia 4:** ACK < 50 ms + streaming `chat.delta` + `fast_router.py` + UI otimista sem round-trip extra.
+- [x] **Dia 5:** Pensamento livre/opinião estruturada + `BackgroundJobPool` paralelo com locks por recurso + `ActiveJobsTray`.
+- [x] **Dia 6:** Evoluir `ClimoMascot` (olhos seguem digitação + orelhinha de áudio) + toggle de animações + filtros/busca + code-splitting leve p/ Galaxy A16 Lite.
+- [x] **Dia 7:** Login Gmail verificado + OAuth2 PKCE (Google/Microsoft/GitHub) + vínculo de repositórios GitHub.

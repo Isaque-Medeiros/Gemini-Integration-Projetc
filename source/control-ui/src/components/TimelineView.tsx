@@ -3,12 +3,12 @@ import {
   Activity,
   CheckCircle2,
   Clock,
-  Search,
   Square,
   XCircle,
 } from 'lucide-react'
 import { mediaUrlWithToken } from '../api'
 import type { ClimoTask } from '../types'
+import { SmartFilterBar } from './SmartFilterBar'
 
 interface TimelineViewProps {
   token: string
@@ -26,20 +26,33 @@ export function TimelineView({
   onCancelTask,
 }: TimelineViewProps) {
   const [filter, setFilter] = useState<'all' | 'running' | 'completed' | 'failed'>('all')
+  const [modelFilter, setModelFilter] = useState('all')
   const [query, setQuery] = useState('')
 
   const totals = useMemo(() => {
     let spent = 0
     let saved = 0
     let active = 0
+    let completed = 0
+    let failed = 0
     for (const t of tasks) {
       if (t.state === 'queued' || t.state === 'running') active += 1
+      else if (t.state === 'completed') completed += 1
+      else if (t.state === 'failed') failed += 1
       spent += Number(t.tokens?.tokens_totais || 0)
       saved += Number(t.tokens?.tokens_economizados || 0)
     }
     const total = spent + saved
     const pct = total > 0 ? Math.round((100 * saved) / total) : 0
-    return { spent, saved, pct, active }
+    return { spent, saved, pct, active, completed, failed }
+  }, [tasks])
+
+  const modelOptions = useMemo(() => {
+    const uniq = Array.from(new Set(tasks.map((t) => t.modelo).filter(Boolean))).sort()
+    return [
+      { value: 'all', label: 'Todos os modelos' },
+      ...uniq.map((m) => ({ value: m, label: m })),
+    ]
   }, [tasks])
 
   const filtered = useMemo(() => {
@@ -48,15 +61,17 @@ export function TimelineView({
       if (filter === 'running' && t.state !== 'queued' && t.state !== 'running') return false
       if (filter === 'completed' && t.state !== 'completed') return false
       if (filter === 'failed' && t.state !== 'failed') return false
+      if (modelFilter !== 'all' && t.modelo !== modelFilter) return false
       if (!q) return true
       return (
         t.id.toLowerCase().includes(q) ||
         t.tipo.toLowerCase().includes(q) ||
         (t.engine || '').toLowerCase().includes(q) ||
+        (t.modelo || '').toLowerCase().includes(q) ||
         (t.sumario || '').toLowerCase().includes(q)
       )
     })
-  }, [tasks, filter, query])
+  }, [tasks, filter, modelFilter, query])
 
   const selected = useMemo(
     () => filtered.find((t) => t.id === selectedTaskId) || filtered[0] || null,
@@ -95,40 +110,26 @@ export function TimelineView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden flex flex-col">
-          <div className="p-3.5 border-b border-[#E4EAF3] space-y-2.5 bg-[#F8FAFF]">
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#5A6B85] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar por ID, motor ou resumo..."
-                className="w-full min-h-[42px] pl-9 pr-3 py-2 text-xs bg-white border border-[#DCE8FF] rounded-xl focus:outline-none focus:border-[#0A5CFF]"
-              />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', 'Todas'],
-                  ['running', 'Ativas'],
-                  ['completed', 'Concluídas'],
-                  ['failed', 'Falhas'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setFilter(key)}
-                  className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    filter === key
-                      ? 'bg-[#0A5CFF] text-white'
-                      : 'bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          <div className="p-3.5 border-b border-[#E4EAF3] bg-[#F8FAFF]">
+            <SmartFilterBar
+              query={query}
+              onQueryChange={setQuery}
+              placeholder="Buscar por ID, motor, modelo ou resumo..."
+              activeChip={filter}
+              onChipChange={(v) => setFilter(v as typeof filter)}
+              chips={[
+                { value: 'all', label: 'Todas', count: tasks.length },
+                { value: 'running', label: 'Ativas', count: totals.active },
+                { value: 'completed', label: 'Concluídas', count: totals.completed },
+                { value: 'failed', label: 'Falhas', count: totals.failed },
+              ]}
+              selectLabel="Filtrar por modelo"
+              selectValue={modelFilter}
+              onSelectChange={setModelFilter}
+              selectOptions={modelOptions.length > 1 ? modelOptions : undefined}
+              resultCount={filtered.length}
+              totalCount={tasks.length}
+            />
           </div>
 
           <div className="divide-y divide-[#E4EAF3] max-h-[420px] lg:max-h-[540px] overflow-y-auto">
@@ -145,7 +146,7 @@ export function TimelineView({
                     key={task.id}
                     type="button"
                     onClick={() => onSelectTask(task.id)}
-                    className={`w-full min-h-[60px] text-left px-4 py-3 transition-colors cursor-pointer ${
+                    className={`w-full min-h-[60px] text-left px-4 py-3 transition-colors cursor-pointer cv-auto ${
                       isSelected ? 'bg-[#EEF4FF]' : 'hover:bg-[#F8FAFF]'
                     }`}
                   >
@@ -267,6 +268,8 @@ export function TimelineView({
                           <img
                             src={mediaUrlWithToken(st.thumbnail, token)}
                             alt={`Passo ${st.step}`}
+                            loading="lazy"
+                            decoding="async"
                             className="w-20 h-14 object-cover rounded-lg border border-[#E4EAF3] shrink-0"
                           />
                         )}
