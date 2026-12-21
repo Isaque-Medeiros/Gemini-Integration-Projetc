@@ -30,6 +30,7 @@ import type {
   ChatMessage,
   ClimoTask,
   ControlSettings,
+  ConversationTab,
   MediaArtifact,
   ModelsStatus,
   SettingsUpdatePayload,
@@ -38,6 +39,26 @@ import type {
   TaskStep,
   ViewKey,
 } from './types'
+
+const ACTIVE_CONV_KEY = 'climo_active_conversation'
+
+function getSavedConversationId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_CONV_KEY) || 'default'
+  } catch {
+    return 'default'
+  }
+}
+
+function saveConversationId(id: string): void {
+  try {
+    if (id.trim()) {
+      localStorage.setItem(ACTIVE_CONV_KEY, id.trim())
+    }
+  } catch {
+    // ignore storage blocks
+  }
+}
 
 const NAV_ITEMS: Array<{ key: ViewKey; label: string; shortLabel: string; icon: typeof MessageSquare }> = [
   { key: 'chat', label: 'Chat Jarvis', shortLabel: 'Chat', icon: MessageSquare },
@@ -78,6 +99,11 @@ export function App() {
   })
   const [wsConnected, setWsConnected] = useState(false)
 
+  const [conversations, setConversations] = useState<ConversationTab[]>([])
+  const [activeConversationId, setActiveConversationId] = useState<string>(() =>
+    getSavedConversationId(),
+  )
+  const [demoMessagesByConv, setDemoMessagesByConv] = useState<Record<string, ChatMessage[]>>({})
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [tasks, setTasks] = useState<ClimoTask[]>([])
   const [media, setMedia] = useState<MediaArtifact[]>([])
@@ -95,18 +121,39 @@ export function App() {
   const wsRef = useRef<WebSocket | null>(null)
 
   const loadAll = useCallback(async (tok: string) => {
-    const [healthRes, chatRes, tasksRes, mediaRes, modelsRes, settingsRes, skillsRes, shieldRes] =
-      await Promise.all([
-        controlApi.health(),
-        controlApi.getChat(tok),
-        controlApi.listTasks(tok),
-        controlApi.listMedia(tok),
-        controlApi.getModels(tok),
-        controlApi.getSettings(tok),
-        controlApi.listSkills(tok),
-        controlApi.getShield(tok),
-      ])
+    const [
+      healthRes,
+      convListRes,
+      tasksRes,
+      mediaRes,
+      modelsRes,
+      settingsRes,
+      skillsRes,
+      shieldRes,
+    ] = await Promise.all([
+      controlApi.health(),
+      controlApi.listConversations(tok),
+      controlApi.listTasks(tok),
+      controlApi.listMedia(tok),
+      controlApi.getModels(tok),
+      controlApi.getSettings(tok),
+      controlApi.listSkills(tok),
+      controlApi.getShield(tok),
+    ])
 
+    const tabs = convListRes.conversations || []
+    setConversations(tabs)
+    const savedCid = getSavedConversationId()
+    const resolvedCid =
+      tabs.some((t) => t.id === savedCid)
+        ? savedCid
+        : tabs.length > 0
+          ? tabs[0].id
+          : 'default'
+    setActiveConversationId(resolvedCid)
+    saveConversationId(resolvedCid)
+
+    const chatRes = await controlApi.getChat(tok, resolvedCid)
     setVersion(healthRes.versao || '3.3.0')
     setMessages(chatRes.messages || [])
     setTasks(tasksRes.tasks || [])
@@ -144,9 +191,22 @@ export function App() {
   )
 
   const enterDemoMode = useCallback(() => {
+    const nowIso = new Date().toISOString()
     setDemoMode(true)
     setAuthReady(true)
     setWsConnected(true)
+    setConversations([
+      {
+        id: 'default',
+        title: 'Conversa principal',
+        created_at: nowIso,
+        updated_at: nowIso,
+        message_count: DEMO_MESSAGES.length,
+        preview: DEMO_MESSAGES[DEMO_MESSAGES.length - 1]?.text.slice(0, 80) || '',
+      },
+    ])
+    setActiveConversationId('default')
+    setDemoMessagesByConv({ default: DEMO_MESSAGES })
     setMessages(DEMO_MESSAGES)
     setTasks(DEMO_TASKS)
     setMedia(DEMO_MEDIA)
@@ -305,37 +365,214 @@ export function App() {
     [tasks],
   )
 
+  const refreshConversationsAndChat = async (targetCid: string) => {
+    const [convRes, chatRes] = await Promise.all([
+      controlApi.listConversations(token),
+      controlApi.getChat(token, targetCid),
+    ])
+    setConversations(convRes.conversations || [])
+    setMessages(chatRes.messages || [])
+  }
+
+  const handleSelectConversation = async (cid: string) => {
+    setActiveConversationId(cid)
+    saveConversationId(cid)
+    if (demoMode) {
+      setMessages(demoMessagesByConv[cid] || [])
+      return
+    }
+    const chatRes = await controlApi.getChat(token, cid)
+    setMessages(chatRes.messages || [])
+  }
+
+  const handleCreateConversation = async () => {
+    if (demoMode) {
+      const nowIso = new Date().toISOString()
+      const cid = `conv_demo_${Date.now()}`
+      const nova: ConversationTab = {
+        id: cid,
+        title: 'Nova conversa',
+        created_at: nowIso,
+        updated_at: nowIso,
+        message_count: 0,
+        preview: '',
+      }
+      setConversations((prev) => [nova, ...prev])
+      setDemoMessagesByConv((prev) => ({ ...prev, [cid]: [] }))
+      setActiveConversationId(cid)
+      setMessages([])
+      return
+    }
+    const res = await controlApi.createConversation(token)
+    const nova = res.conversation
+    setActiveConversationId(nova.id)
+    saveConversationId(nova.id)
+    await refreshConversationsAndChat(nova.id)
+  }
+
+  const handleRenameConversation = async (cid: string, title: string) => {
+    if (demoMode) {
+      setConversations((prev) =>
+        prev.map((t) => (t.id === cid ? { ...t, title, updated_at: new Date().toISOString() } : t)),
+      )
+      return
+    }
+    await controlApi.renameConversation(token, cid, title)
+    const convRes = await controlApi.listConversations(token)
+    setConversations(convRes.conversations || [])
+  }
+
+  const handleClearConversation = async (cid: string) => {
+    if (demoMode) {
+      setDemoMessagesByConv((prev) => ({ ...prev, [cid]: [] }))
+      setConversations((prev) =>
+        prev.map((t) =>
+          t.id === cid
+            ? { ...t, message_count: 0, preview: '', updated_at: new Date().toISOString() }
+            : t,
+        ),
+      )
+      if (cid === activeConversationId) setMessages([])
+      return
+    }
+    await controlApi.clearConversation(token, cid)
+    await refreshConversationsAndChat(cid)
+  }
+
+  const handleDeleteConversation = async (cid: string) => {
+    if (demoMode) {
+      const nextMap = { ...demoMessagesByConv }
+      delete nextMap[cid]
+      setDemoMessagesByConv(nextMap)
+      const remaining = conversations.filter((t) => t.id !== cid)
+      setConversations(remaining)
+      const nextCid =
+        cid === activeConversationId
+          ? remaining.length > 0
+            ? remaining[0].id
+            : 'default'
+          : activeConversationId
+      setActiveConversationId(nextCid)
+      setMessages(nextMap[nextCid] || [])
+      return
+    }
+    await controlApi.deleteConversation(token, cid)
+    const convRes = await controlApi.listConversations(token)
+    const remaining = convRes.conversations || []
+    setConversations(remaining)
+    const nextCid =
+      cid === activeConversationId
+        ? remaining.length > 0
+          ? remaining[0].id
+          : 'default'
+        : activeConversationId
+    setActiveConversationId(nextCid)
+    saveConversationId(nextCid)
+    const chatRes = await controlApi.getChat(token, nextCid)
+    setMessages(chatRes.messages || [])
+  }
+
+  const handleDeleteAllConversations = async () => {
+    if (demoMode) {
+      setDemoMessagesByConv({})
+      setConversations([])
+      setMessages([])
+      setActiveConversationId('default')
+      return
+    }
+    await controlApi.deleteAllConversations(token)
+    setConversations([])
+    setMessages([])
+    setActiveConversationId('default')
+    saveConversationId('default')
+  }
+
   const handleSendChat = async (text: string) => {
     if (demoMode) {
+      const cid = activeConversationId || 'default'
+      const nowIso = new Date().toISOString()
       const userId = `demo-u-${Date.now()}`
       const botId = `demo-a-${Date.now() + 1}`
+      const userMsg: ChatMessage = {
+        id: userId,
+        conversation_id: cid,
+        role: 'user',
+        text,
+        timestamp: nowIso,
+      }
       setSendingChat(true)
-      setMessages((prev) => [
+      setDemoMessagesByConv((prev) => ({
         ...prev,
-        { id: userId, role: 'user', text, timestamp: new Date().toISOString() },
-      ])
+        [cid]: [...(prev[cid] || []), userMsg],
+      }))
+      setMessages((prev) => [...prev, userMsg])
+      setConversations((prev) => {
+        const exists = prev.some((t) => t.id === cid)
+        if (!exists) {
+          return [
+            {
+              id: cid,
+              title: text.slice(0, 42) + (text.length > 42 ? '...' : ''),
+              created_at: nowIso,
+              updated_at: nowIso,
+              message_count: 1,
+              preview: text.slice(0, 80),
+            },
+            ...prev,
+          ]
+        }
+        return prev.map((t) =>
+          t.id === cid
+            ? {
+                ...t,
+                title: t.title === 'Nova conversa' ? text.slice(0, 42) : t.title,
+                message_count: t.message_count + 1,
+                preview: text.slice(0, 80),
+                updated_at: nowIso,
+              }
+            : t,
+        )
+      })
       window.setTimeout(() => {
-        setMessages((prev) => [
+        const botMsg: ChatMessage = {
+          id: botId,
+          conversation_id: cid,
+          role: 'assistant',
+          text: `Simulação (Preview): recebi "${text}". Quando você rodar no seu Windows em casa, eu executo essa ordem de verdade no PC e anexo os prints aqui.`,
+          timestamp: new Date().toISOString(),
+          engine: 'Modo Preview Interativo',
+          modelo: selectedModel,
+          status: 'PREVIEW',
+        }
+        setDemoMessagesByConv((prev) => ({
           ...prev,
-          {
-            id: botId,
-            role: 'assistant',
-            text: `Simulação (Preview): recebi "${text}". Quando você rodar no seu Windows em casa, eu executo essa ordem de verdade no PC e anexo os prints aqui.`,
-            timestamp: new Date().toISOString(),
-            engine: 'Modo Preview Interativo',
-            modelo: selectedModel,
-            status: 'PREVIEW',
-          },
-        ])
+          [cid]: [...(prev[cid] || []), botMsg],
+        }))
+        setMessages((prev) => [...prev, botMsg])
+        setConversations((prev) =>
+          prev.map((t) =>
+            t.id === cid
+              ? {
+                  ...t,
+                  message_count: t.message_count + 1,
+                  preview: botMsg.text.slice(0, 80),
+                  updated_at: botMsg.timestamp,
+                }
+              : t,
+          ),
+        )
         setSendingChat(false)
       }, 450)
       return
     }
     setSendingChat(true)
     try {
-      await controlApi.sendChat(token, { message: text, modelo: selectedModel })
-      const refreshed = await controlApi.getChat(token)
-      setMessages(refreshed.messages || [])
+      await controlApi.sendChat(token, {
+        conversation_id: activeConversationId,
+        message: text,
+        modelo: selectedModel,
+      })
+      await refreshConversationsAndChat(activeConversationId)
     } finally {
       setSendingChat(false)
     }
@@ -345,9 +582,12 @@ export function App() {
     if (demoMode) return
     setSendingChat(true)
     try {
-      await controlApi.sendChat(token, { pending_order: order, confirmar: true })
-      const refreshed = await controlApi.getChat(token)
-      setMessages(refreshed.messages || [])
+      await controlApi.sendChat(token, {
+        conversation_id: activeConversationId,
+        pending_order: order,
+        confirmar: true,
+      })
+      await refreshConversationsAndChat(activeConversationId)
     } finally {
       setSendingChat(false)
     }
@@ -582,6 +822,8 @@ export function App() {
                 <div className="flex-1 min-h-0">
                   <ChatView
                     token={token}
+                    conversations={conversations}
+                    activeConversationId={activeConversationId}
                     messages={messages}
                     tasksMap={tasksMap}
                     media={media}
@@ -589,6 +831,12 @@ export function App() {
                     availableModels={models?.available_choices || []}
                     sending={sendingChat}
                     demoMode={demoMode}
+                    onSelectConversation={handleSelectConversation}
+                    onCreateConversation={handleCreateConversation}
+                    onRenameConversation={handleRenameConversation}
+                    onClearConversation={handleClearConversation}
+                    onDeleteConversation={handleDeleteConversation}
+                    onDeleteAllConversations={handleDeleteAllConversations}
                     onSelectModel={setSelectedModel}
                     onSendMessage={handleSendChat}
                     onConfirmOrder={handleConfirmOrder}
@@ -603,8 +851,7 @@ export function App() {
                     onOpenLive={() => setView('live')}
                     onRefreshChat={async () => {
                       if (demoMode) return
-                      const refreshed = await controlApi.getChat(token)
-                      setMessages(refreshed.messages || [])
+                      await refreshConversationsAndChat(activeConversationId)
                     }}
                   />
                 </div>

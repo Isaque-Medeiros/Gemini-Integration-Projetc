@@ -213,6 +213,26 @@ def validar_nome_midia(filename: str) -> str:
     return limpo
 
 
+_RE_CONVERSATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_DEFAULT_TAB_TITLE = "Nova conversa"
+
+
+def validar_conversation_id(raw_id: str) -> str:
+    """Valida estritamente identificadores de aba/conversa."""
+    cid = urllib.parse.unquote(str(raw_id or "")).strip()
+    if not cid or not _RE_CONVERSATION_ID.match(cid):
+        raise ValueError("ID de conversa inválido.")
+    return cid
+
+
+def _resumir_titulo_conversa(texto: str, fallback: str = _DEFAULT_TAB_TITLE) -> str:
+    limpo = re.sub(r"\s+", " ", (texto or "").strip())
+    if not limpo:
+        return fallback
+    return limpo[:42].rstrip() + ("..." if len(limpo) > 42 else "")
+
+
+
 def detectar_acao_destrutiva(order_data: Mapping[str, Any], user_text: str = "") -> tuple[bool, str]:
     """Detecta operações potencialmente destrutivas para exigir confirmação explícita."""
     if bool(order_data.get("dry_run")):
@@ -769,6 +789,7 @@ class ControlPlaneService:
         self.auto_dispatch = auto_dispatch
 
         self._conv_path = config.state_dir / "conversations.json"
+        self._conv_tabs_path = config.state_dir / "conversation_tabs.json"
         self._conv_lock = threading.Lock()
         self._dispatch_queue: queue_lib.Queue[Path | None] = queue_lib.Queue()
         self._stop_event = threading.Event()
@@ -896,7 +917,7 @@ class ControlPlaneService:
             "auth_required": bool(self.config.inbox_token),
         }
 
-    # -- Conversas persistidas ----------------------------------------------
+    # -- Conversas e Abas persistidas ---------------------------------------
 
     def _ler_conversas(self) -> list[dict[str, Any]]:
         if not self._conv_path.exists():
@@ -911,23 +932,243 @@ class ControlPlaneService:
 
     def _gravar_conversas(self, msgs: list[dict[str, Any]]) -> None:
         self._conv_path.parent.mkdir(parents=True, exist_ok=True)
-        recortado = msgs[-120:]
+        # Mantém até 120 mensagens por aba e teto global de 600
+        por_aba: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for m in msgs:
+            cid = str(m.get("conversation_id") or "default")
+            por_aba[cid].append(m)
+        ids_permitidos: set[int] = set()
+        for itens_aba in por_aba.values():
+            for item in itens_aba[-120:]:
+                ids_permitidos.add(id(item))
+        recortado = [m for m in msgs if id(m) in ids_permitidos][-600:]
         tmp = self._conv_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(recortado, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self._conv_path)
+
+    def _ler_tabs(self) -> list[dict[str, Any]]:
+        if not self._conv_tabs_path.exists():
+            return []
+        try:
+            dados = json.loads(self._conv_tabs_path.read_text(encoding="utf-8"))
+            if isinstance(dados, list):
+                return [d for d in dados if isinstance(d, dict) and d.get("id")]
+        except (json.JSONDecodeError, OSError):
+            pass
+        return []
+
+    def _gravar_tabs(self, tabs: list[dict[str, Any]]) -> None:
+        self._conv_tabs_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._conv_tabs_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(tabs[-60:], ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self._conv_tabs_path)
+
+    def _touch_tab_locked(
+        self,
+        conversation_id: str,
+        *,
+        timestamp: str,
+        candidate_title: str = "",
+    ) -> dict[str, Any]:
+        tabs = self._ler_tabs()
+        for tab in tabs:
+            if tab.get("id") == conversation_id:
+                tab["updated_at"] = timestamp
+                if (
+                    candidate_title
+                    and str(tab.get("title") or "").strip() in {"", _DEFAULT_TAB_TITLE}
+                ):
+                    tab["title"] = _resumir_titulo_conversa(candidate_title)
+                self._gravar_tabs(tabs)
+                return tab
+
+        titulo_inicial = (
+            _resumir_titulo_conversa(candidate_title)
+            if candidate_title
+            else ("Conversa principal" if conversation_id == "default" else _DEFAULT_TAB_TITLE)
+        )
+        nova = {
+            "id": conversation_id,
+            "title": titulo_inicial,
+            "created_at": timestamp,
+            "updated_at": timestamp,
+        }
+        tabs.append(nova)
+        self._gravar_tabs(tabs)
+        return nova
+
+    def list_conversations(self) -> list[dict[str, Any]]:
+        with self._conv_lock:
+            tabs = self._ler_tabs()
+            msgs = self._ler_conversas()
+
+        por_aba: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for m in msgs:
+            cid = str(m.get("conversation_id") or "default").strip() or "default"
+            por_aba[cid].append(m)
+
+        mapa: dict[str, dict[str, Any]] = {}
+        for tab in tabs:
+            cid = str(tab.get("id") or "").strip()
+            if not cid:
+                continue
+            mapa[cid] = {
+                "id": cid,
+                "title": str(tab.get("title") or _DEFAULT_TAB_TITLE),
+                "created_at": str(tab.get("created_at") or ""),
+                "updated_at": str(tab.get("updated_at") or ""),
+            }
+
+        # Compatibilidade retroativa: expõe abas órfãs presentes só em conversations.json
+        for cid, lista_m in por_aba.items():
+            if cid not in mapa:
+                primeira_ts = str(lista_m[0].get("timestamp") or "") if lista_m else ""
+                ultima_ts = str(lista_m[-1].get("timestamp") or "") if lista_m else ""
+                primeiro_user = next(
+                    (str(m.get("text") or "") for m in lista_m if m.get("role") == "user"),
+                    "",
+                )
+                mapa[cid] = {
+                    "id": cid,
+                    "title": (
+                        "Conversa principal"
+                        if cid == "default" and not primeiro_user
+                        else _resumir_titulo_conversa(primeiro_user or "Conversa principal")
+                    ),
+                    "created_at": primeira_ts,
+                    "updated_at": ultima_ts,
+                }
+
+        resultado: list[dict[str, Any]] = []
+        for cid, info in mapa.items():
+            lista_m = por_aba.get(cid, [])
+            ultima = lista_m[-1] if lista_m else None
+            preview = ""
+            if ultima:
+                preview = re.sub(r"\s+", " ", str(ultima.get("text") or "").strip())[:90]
+                if not info["updated_at"]:
+                    info["updated_at"] = str(ultima.get("timestamp") or "")
+            resultado.append(
+                {
+                    **info,
+                    "message_count": len(lista_m),
+                    "preview": preview,
+                }
+            )
+
+        resultado.sort(key=lambda t: str(t.get("updated_at") or t.get("created_at") or ""), reverse=True)
+        return resultado
+
+    def create_conversation(self, title: str = "") -> tuple[int, dict[str, Any]]:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        cid = _novo_id("conv")
+        titulo = re.sub(r"\s+", " ", str(title or "").strip())[:60] or _DEFAULT_TAB_TITLE
+        nova = {
+            "id": cid,
+            "title": titulo,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        with self._conv_lock:
+            tabs = self._ler_tabs()
+            tabs.append(nova)
+            self._gravar_tabs(tabs)
+        return 201, {"ok": True, "conversation": {**nova, "message_count": 0, "preview": ""}}
+
+    def rename_conversation(self, conversation_id: str, title: str) -> tuple[int, dict[str, Any]]:
+        try:
+            cid = validar_conversation_id(conversation_id)
+        except ValueError as exc:
+            return 400, {"erro": str(exc)}
+        novo_titulo = re.sub(r"\s+", " ", str(title or "").strip())[:60]
+        if not novo_titulo:
+            return 400, {"erro": "Informe um título válido para a conversa."}
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._conv_lock:
+            tabs = self._ler_tabs()
+            alvo = next((t for t in tabs if t.get("id") == cid), None)
+            if alvo is None:
+                # Permite renomear aba legada existente apenas em conversations.json
+                msgs = self._ler_conversas()
+                existe_msg = any((m.get("conversation_id") or "default") == cid for m in msgs)
+                if not existe_msg and cid != "default":
+                    return 404, {"erro": "Conversa não encontrada."}
+                alvo = {"id": cid, "title": novo_titulo, "created_at": now_iso, "updated_at": now_iso}
+                tabs.append(alvo)
+            else:
+                alvo["title"] = novo_titulo
+                alvo["updated_at"] = now_iso
+            self._gravar_tabs(tabs)
+            msgs = self._ler_conversas()
+            count = sum(1 for m in msgs if (m.get("conversation_id") or "default") == cid)
+        return 200, {"ok": True, "conversation": {**alvo, "message_count": count, "preview": ""}}
+
+    def clear_conversation(self, conversation_id: str) -> tuple[int, dict[str, Any]]:
+        try:
+            cid = validar_conversation_id(conversation_id)
+        except ValueError as exc:
+            return 400, {"erro": str(exc)}
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._conv_lock:
+            msgs = self._ler_conversas()
+            restantes = [m for m in msgs if (m.get("conversation_id") or "default") != cid]
+            removidas = len(msgs) - len(restantes)
+            self._gravar_conversas(restantes)
+            tabs = self._ler_tabs()
+            for tab in tabs:
+                if tab.get("id") == cid:
+                    tab["updated_at"] = now_iso
+                    self._gravar_tabs(tabs)
+                    break
+        return 200, {"ok": True, "id": cid, "removed_messages": removidas}
+
+    def delete_conversation(self, conversation_id: str) -> tuple[int, dict[str, Any]]:
+        try:
+            cid = validar_conversation_id(conversation_id)
+        except ValueError as exc:
+            return 400, {"erro": str(exc)}
+        with self._conv_lock:
+            msgs = self._ler_conversas()
+            restantes_msgs = [m for m in msgs if (m.get("conversation_id") or "default") != cid]
+            removidas = len(msgs) - len(restantes_msgs)
+            self._gravar_conversas(restantes_msgs)
+
+            tabs = self._ler_tabs()
+            restantes_tabs = [t for t in tabs if t.get("id") != cid]
+            self._gravar_tabs(restantes_tabs)
+            existed = removidas > 0 or len(restantes_tabs) != len(tabs)
+        if not existed:
+            return 404, {"erro": "Conversa não encontrada."}
+        return 200, {"ok": True, "id": cid, "removed_messages": removidas}
+
+    def delete_all_conversations(self) -> dict[str, Any]:
+        with self._conv_lock:
+            msgs = self._ler_conversas()
+            tabs = self._ler_tabs()
+            self._gravar_conversas([])
+            self._gravar_tabs([])
+        return {
+            "ok": True,
+            "removed_messages": len(msgs),
+            "removed_conversations": len(tabs),
+        }
 
     def get_conversations(self, conversation_id: str = "") -> list[dict[str, Any]]:
         with self._conv_lock:
             itens = self._ler_conversas()
         if conversation_id:
-            itens = [m for m in itens if m.get("conversation_id", "default") == conversation_id]
+            itens = [m for m in itens if (m.get("conversation_id") or "default") == conversation_id]
         return itens
 
     def _append_message(self, entry: dict[str, Any]) -> dict[str, Any]:
+        cid = str(entry.get("conversation_id") or "default").strip() or "default"
+        ts = str(entry.get("timestamp") or datetime.now().astimezone().isoformat(timespec="seconds"))
+        candidate_title = str(entry.get("text") or "") if entry.get("role") == "user" else ""
         with self._conv_lock:
             itens = self._ler_conversas()
             itens.append(entry)
             self._gravar_conversas(itens)
+            self._touch_tab_locked(cid, timestamp=ts, candidate_title=candidate_title)
         return entry
 
     # -- Fila / Despacho ----------------------------------------------------
@@ -1063,7 +1304,11 @@ class ControlPlaneService:
             or payload.get("prompt")
             or ""
         ).strip()
-        conversation_id = str(payload.get("conversation_id") or "default").strip() or "default"
+        raw_cid = str(payload.get("conversation_id") or "default").strip() or "default"
+        try:
+            conversation_id = validar_conversation_id(raw_cid)
+        except ValueError as exc:
+            return 400, {"erro": str(exc)}
         modelo = str(payload.get("modelo") or self.config.default_model or "auto").strip().lower()
         confirmar = bool(payload.get("confirmar", False))
         pending_order = payload.get("pending_order")
@@ -1915,11 +2160,53 @@ def create_app(
             return JSONResponse(status_code=409, content={"erro": "já existe uma ordem pendente com este id", "id": payload.get("id")})
         return {"ok": True, "id": ordem.id, "arquivo": str(destino)}
 
+    # -- Conversas (Abas + Limpar + Excluir histórico) ----------------------
+
+    @app.get("/api/conversations", dependencies=[Depends(require_auth)])
+    async def api_list_conversations():
+        return {"conversations": svc.list_conversations()}
+
+    @app.post("/api/conversations", dependencies=[Depends(require_auth)])
+    async def api_create_conversation(request: Request):
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        title = str(body.get("title") or "") if isinstance(body, dict) else ""
+        code, data = svc.create_conversation(title)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.patch("/api/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
+    async def api_rename_conversation(conversation_id: str, request: Request):
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"erro": "Payload JSON inválido."})
+        code, data = svc.rename_conversation(conversation_id, str(body.get("title") or ""))
+        return JSONResponse(status_code=code, content=data)
+
+    @app.post("/api/conversations/{conversation_id}/clear", dependencies=[Depends(require_auth)])
+    async def api_clear_conversation(conversation_id: str):
+        code, data = svc.clear_conversation(conversation_id)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.delete("/api/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
+    async def api_delete_conversation(conversation_id: str):
+        code, data = svc.delete_conversation(conversation_id)
+        return JSONResponse(status_code=code, content=data)
+
+    @app.delete("/api/conversations", dependencies=[Depends(require_auth)])
+    async def api_delete_all_conversations():
+        return svc.delete_all_conversations()
+
     # -- Chat Natural -------------------------------------------------------
 
     @app.get("/api/chat", dependencies=[Depends(require_auth)])
     async def api_get_chat(conversation_id: str = Query(default="default")):
-        return {"messages": svc.get_conversations(conversation_id)}
+        try:
+            cid = validar_conversation_id(conversation_id)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"erro": str(exc)})
+        return {"conversation_id": cid, "messages": svc.get_conversations(cid)}
 
     @app.post("/api/chat", dependencies=[Depends(require_auth)])
     async def api_post_chat(request: Request):
@@ -2655,9 +2942,20 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             if not self._auth_or_401(query_token=q_tok):
                 return
 
+            if path == "/api/conversations":
+                self._send_json(200, {"conversations": self.service.list_conversations()})
+                return
             if path == "/api/chat":
-                cid = (query.get("conversation_id") or ["default"])[0]
-                self._send_json(200, {"messages": self.service.get_conversations(cid)})
+                raw_cid = (query.get("conversation_id") or ["default"])[0]
+                try:
+                    cid = validar_conversation_id(raw_cid)
+                except ValueError as exc:
+                    self._send_json(400, {"erro": str(exc)})
+                    return
+                self._send_json(
+                    200,
+                    {"conversation_id": cid, "messages": self.service.get_conversations(cid)},
+                )
                 return
             if path == "/api/tasks":
                 self._send_json(200, {"tasks": self.service.list_tasks()})
@@ -2781,6 +3079,28 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
             return
 
         if not self._auth_or_401():
+            return
+
+        if path == "/api/conversations":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            payload: dict[str, Any] = {}
+            if length > 0:
+                ok_body, parsed_json = self._read_json_body()
+                if not ok_body:
+                    return
+                if isinstance(parsed_json, dict):
+                    payload = parsed_json
+            code, data = self.service.create_conversation(str(payload.get("title") or ""))
+            self._send_json(code, data)
+            return
+
+        if path.startswith("/api/conversations/") and path.endswith("/clear"):
+            cid = path[len("/api/conversations/") : -len("/clear")].strip("/")
+            code, data = self.service.clear_conversation(cid)
+            self._send_json(code, data)
             return
 
         if path == "/api/chat":
@@ -2976,6 +3296,39 @@ class FallbackControlHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/schedules/"):
             sid = urllib.parse.unquote(path[len("/api/schedules/") :]).strip("/")
             code, data = self.service.delete_schedule(sid)
+            self._send_json(code, data)
+            return
+        self._send_json(404, {"erro": "Rota não encontrada."})
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if not self._auth_or_401():
+            return
+        if path.startswith("/api/conversations/"):
+            cid = path[len("/api/conversations/") :].strip("/")
+            ok_body, payload = self._read_json_body()
+            if not ok_body:
+                return
+            if not isinstance(payload, dict):
+                self._send_json(400, {"erro": "Payload JSON inválido."})
+                return
+            code, data = self.service.rename_conversation(cid, str(payload.get("title") or ""))
+            self._send_json(code, data)
+            return
+        self._send_json(404, {"erro": "Rota não encontrada."})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if not self._auth_or_401():
+            return
+        if path == "/api/conversations":
+            self._send_json(200, self.service.delete_all_conversations())
+            return
+        if path.startswith("/api/conversations/"):
+            cid = path[len("/api/conversations/") :].strip("/")
+            code, data = self.service.delete_conversation(cid)
             self._send_json(code, data)
             return
         self._send_json(404, {"erro": "Rota não encontrada."})

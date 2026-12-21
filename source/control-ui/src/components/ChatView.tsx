@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   ArrowUp,
   Camera,
+  Check,
   CheckCircle2,
   Clapperboard,
   Cpu,
   Download,
+  Eraser,
   ExternalLink,
   Film,
   Image as ImageIcon,
@@ -14,15 +16,18 @@ import {
   Mic,
   MicOff,
   Monitor,
+  Pencil,
+  Plus,
   Square,
   Terminal,
+  Trash2,
   Volume2,
   VolumeX,
   X,
   XCircle,
 } from 'lucide-react'
 import { controlApi, getWsUrl, mediaUrlWithToken } from '../api'
-import type { ChatMessage, ClimoTask, MediaArtifact, VoiceSafety } from '../types'
+import type { ChatMessage, ClimoTask, ConversationTab, MediaArtifact, VoiceSafety } from '../types'
 import { ClimoMascot, type ClimoMascotMood } from './ClimoMascot'
 
 interface SpeechRecognitionAlternativeLike {
@@ -52,12 +57,20 @@ interface SpeechRecognitionInstance {
 
 interface ChatViewProps {
   token: string
+  conversations: ConversationTab[]
+  activeConversationId: string
   messages: ChatMessage[]
   tasksMap: Record<string, ClimoTask>
   media: MediaArtifact[]
   selectedModel: string
   availableModels: string[]
   sending: boolean
+  onSelectConversation: (conversationId: string) => Promise<void>
+  onCreateConversation: () => Promise<void>
+  onRenameConversation: (conversationId: string, title: string) => Promise<void>
+  onClearConversation: (conversationId: string) => Promise<void>
+  onDeleteConversation: (conversationId: string) => Promise<void>
+  onDeleteAllConversations: () => Promise<void>
   onSelectModel: (model: string) => void
   onSendMessage: (text: string) => Promise<void>
   onConfirmOrder: (order: Record<string, unknown>) => Promise<void>
@@ -86,12 +99,20 @@ function routeBadgeLabel(modelo: string | undefined): string {
 
 export function ChatView({
   token,
+  conversations,
+  activeConversationId,
   messages,
   tasksMap,
   media,
   selectedModel,
   availableModels,
   sending,
+  onSelectConversation,
+  onCreateConversation,
+  onRenameConversation,
+  onClearConversation,
+  onDeleteConversation,
+  onDeleteAllConversations,
   onSelectModel,
   onSendMessage,
   onConfirmOrder,
@@ -104,6 +125,12 @@ export function ChatView({
 }: ChatViewProps) {
   const [input, setInput] = useState('')
   const [dismissedConfirms, setDismissedConfirms] = useState<Record<string, boolean>>({})
+  const [editingTabId, setEditingTabId] = useState('')
+  const [editingTitle, setEditingTitle] = useState('')
+  const [confirmAction, setConfirmAction] = useState<
+    null | { kind: 'clear' | 'delete_tab' | 'delete_all'; id?: string; title?: string }
+  >(null)
+  const [busyTabAction, setBusyTabAction] = useState(false)
   const [listening, setListening] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [handsFree, setHandsFree] = useState(false)
@@ -134,7 +161,7 @@ export function ChatView({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages.length])
+  }, [messages.length, activeConversationId])
 
   // Mini stream WebSocket quando "Espiar Tela" estiver aberto no chat
   useEffect(() => {
@@ -468,6 +495,56 @@ export function ChatView({
     await onSendMessage(clean)
   }
 
+  const startRenameTab = (tab: ConversationTab) => {
+    setEditingTabId(tab.id)
+    setEditingTitle(tab.title)
+  }
+
+  const commitRenameTab = async () => {
+    const clean = editingTitle.trim()
+    const target = editingTabId
+    setEditingTabId('')
+    if (!target || !clean) return
+    setBusyTabAction(true)
+    try {
+      await onRenameConversation(target, clean)
+    } finally {
+      setBusyTabAction(false)
+    }
+  }
+
+  const executeConfirmTabAction = async () => {
+    if (!confirmAction) return
+    setBusyTabAction(true)
+    try {
+      if (confirmAction.kind === 'clear' && confirmAction.id) {
+        await onClearConversation(confirmAction.id)
+      } else if (confirmAction.kind === 'delete_tab' && confirmAction.id) {
+        await onDeleteConversation(confirmAction.id)
+      } else if (confirmAction.kind === 'delete_all') {
+        await onDeleteAllConversations()
+      }
+      setConfirmAction(null)
+    } finally {
+      setBusyTabAction(false)
+    }
+  }
+
+  const tabsToRender: ConversationTab[] =
+    conversations.length > 0
+      ? conversations
+      : [
+          {
+            id: activeConversationId || 'default',
+            title: 'Conversa principal',
+            created_at: '',
+            updated_at: '',
+            message_count: messages.length,
+          },
+        ]
+
+  const hasAnyHistory = conversations.some((c) => c.message_count > 0) || messages.length > 0
+
   return (
     <div className="flex flex-col h-full bg-white border border-[#E4EAF3] rounded-2xl overflow-hidden">
       {/* Cabeçalho vivo estilo Gemini / AI Studio */}
@@ -555,6 +632,196 @@ export function ChatView({
           </select>
         </div>
       </div>
+
+      {/* Barra de abas e gerenciamento de histórico */}
+      <div className="px-3 sm:px-4 py-2 border-b border-[#E4EAF3] bg-white flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5 flex-1 min-w-0">
+          {tabsToRender.map((tab) => {
+            const active = tab.id === activeConversationId
+            const isEditing = editingTabId === tab.id
+            const canDeleteTab = conversations.some((c) => c.id === tab.id)
+            return (
+              <div
+                key={tab.id}
+                className={`group shrink-0 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                  active
+                    ? 'bg-[#EEF4FF] border-[#BFD4FF] text-[#0047E0] font-semibold'
+                    : 'bg-[#F8FAFF] border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33] hover:border-[#DCE8FF]'
+                }`}
+              >
+                {isEditing ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void commitRenameTab()
+                    }}
+                    className="flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      autoFocus
+                      maxLength={60}
+                      onBlur={() => void commitRenameTab()}
+                      className="w-32 px-1.5 py-0.5 rounded border border-[#0A5CFF] bg-white text-[#0B1B33] text-xs font-normal focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Salvar nome da conversa"
+                      className="p-0.5 text-[#0A5CFF] hover:text-[#0047E0] cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void onSelectConversation(tab.id)}
+                      onDoubleClick={() => {
+                        if (canDeleteTab) startRenameTab(tab)
+                      }}
+                      title={tab.preview || tab.title}
+                      className="max-w-[160px] truncate text-left cursor-pointer"
+                    >
+                      {tab.title}
+                    </button>
+                    {tab.message_count > 0 && (
+                      <span
+                        className={`text-[10px] font-mono tabular-nums px-1 rounded ${
+                          active ? 'bg-white/80 text-[#0A5CFF]' : 'bg-[#EEF4FF] text-[#5A6B85]'
+                        }`}
+                      >
+                        {tab.message_count}
+                      </span>
+                    )}
+                    {active && canDeleteTab && (
+                      <button
+                        type="button"
+                        onClick={() => startRenameTab(tab)}
+                        title="Renomear conversa"
+                        className="p-0.5 text-[#5A6B85] hover:text-[#0A5CFF] cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    {canDeleteTab && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmAction({
+                            kind: 'delete_tab',
+                            id: tab.id,
+                            title: tab.title,
+                          })
+                        }
+                        title="Excluir esta aba"
+                        className="p-0.5 text-[#5A6B85] hover:text-[#DC2626] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )
+          })}
+
+          <button
+            type="button"
+            disabled={busyTabAction}
+            onClick={async () => {
+              setBusyTabAction(true)
+              try {
+                await onCreateConversation()
+              } finally {
+                setBusyTabAction(false)
+              }
+            }}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-[#BFD4FF] bg-white hover:bg-[#EEF4FF] text-xs font-semibold text-[#0A5CFF] transition-colors cursor-pointer"
+            title="Criar nova aba de conversa"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Nova aba
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={busyTabAction || messages.length === 0}
+            onClick={() =>
+              setConfirmAction({
+                kind: 'clear',
+                id: activeConversationId,
+                title:
+                  tabsToRender.find((t) => t.id === activeConversationId)?.title ||
+                  'conversa atual',
+              })
+            }
+            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E4EAF3] bg-[#F8FAFF] hover:bg-[#EEF4FF] disabled:opacity-45 text-xs font-medium text-[#5A6B85] hover:text-[#0B1B33] cursor-pointer"
+            title="Limpar mensagens desta conversa"
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Limpar</span>
+          </button>
+          <button
+            type="button"
+            disabled={busyTabAction || (!hasAnyHistory && conversations.length === 0)}
+            onClick={() => setConfirmAction({ kind: 'delete_all' })}
+            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-45 text-xs font-medium text-[#DC2626] cursor-pointer"
+            title="Excluir todo o histórico e abas"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Excluir histórico</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Confirmação inline segura (sem window.confirm) */}
+      {confirmAction && (
+        <div className="px-4 py-2.5 bg-[#FFFBEB] border-b border-[#FDE68A] flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E]">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+            <span>
+              {confirmAction.kind === 'clear' && (
+                <>
+                  Limpar todas as mensagens de <strong>{confirmAction.title}</strong>? A aba continuará aberta.
+                </>
+              )}
+              {confirmAction.kind === 'delete_tab' && (
+                <>
+                  Excluir a aba <strong>{confirmAction.title}</strong> e todo o seu histórico?
+                </>
+              )}
+              {confirmAction.kind === 'delete_all' && (
+                <>
+                  Excluir <strong>todas as abas e mensagens</strong> do histórico? Essa ação não pode ser desfeita.
+                </>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busyTabAction}
+              onClick={() => void executeConfirmTabAction()}
+              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-white font-semibold cursor-pointer"
+            >
+              {busyTabAction ? 'Removendo...' : 'Confirmar'}
+            </button>
+            <button
+              type="button"
+              disabled={busyTabAction}
+              onClick={() => setConfirmAction(null)}
+              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-[#E4EAF3] text-[#5A6B85] hover:text-[#0B1B33] font-medium cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Painel acoplado: Espiar Tela ao Vivo sem sair do chat */}
       {showLivePeek && (

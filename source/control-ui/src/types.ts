@@ -73,6 +73,15 @@ export interface ChatMessage {
   confirmation_reason?: string
 }
 
+export interface ConversationTab {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count: number
+  preview?: string
+}
+
 export interface SkillItem {
   slug: string
   nome: string

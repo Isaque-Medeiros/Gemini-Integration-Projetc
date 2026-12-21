@@ -2,6 +2,7 @@ import type {
   ChatMessage,
   ClimoTask,
   ControlSettings,
+  ConversationTab,
   MediaArtifact,
   ModelsStatus,
   SettingsUpdatePayload,
@@ -154,12 +155,54 @@ export const controlApi = {
       auth_required: boolean
     }>('/api/health', ''),
 
-  getChat: (token: string) =>
-    requestJson<{ messages: ChatMessage[] }>('/api/chat', token),
+  listConversations: (token: string) =>
+    requestJson<{ conversations: ConversationTab[] }>('/api/conversations', token),
+
+  createConversation: (token: string, title?: string) =>
+    requestJson<{ ok: boolean; conversation: ConversationTab }>(
+      '/api/conversations',
+      token,
+      { method: 'POST', body: JSON.stringify(title ? { title } : {}) },
+    ),
+
+  renameConversation: (token: string, conversationId: string, title: string) =>
+    requestJson<{ ok: boolean; conversation: ConversationTab }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      token,
+      { method: 'PATCH', body: JSON.stringify({ title }) },
+    ),
+
+  clearConversation: (token: string, conversationId: string) =>
+    requestJson<{ ok: boolean; id: string; removed_messages: number }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/clear`,
+      token,
+      { method: 'POST', body: '{}' },
+    ),
+
+  deleteConversation: (token: string, conversationId: string) =>
+    requestJson<{ ok: boolean; id: string; removed_messages: number }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      token,
+      { method: 'DELETE' },
+    ),
+
+  deleteAllConversations: (token: string) =>
+    requestJson<{ ok: boolean; removed_messages: number; removed_conversations: number }>(
+      '/api/conversations',
+      token,
+      { method: 'DELETE' },
+    ),
+
+  getChat: (token: string, conversationId: string = 'default') =>
+    requestJson<{ conversation_id?: string; messages: ChatMessage[] }>(
+      `/api/chat?conversation_id=${encodeURIComponent(conversationId)}`,
+      token,
+    ),
 
   sendChat: (
     token: string,
     payload: {
+      conversation_id?: string
       message?: string
       modelo?: string
       confirmar?: boolean

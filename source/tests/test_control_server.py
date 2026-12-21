@@ -363,3 +363,118 @@ def test_ordem_compatibilidade_inbox(control_env):
 
 def test_control_ui_dist_compilada_servida():
     assert (CONTROL_UI_DIST / "index.html").is_file()
+
+
+def test_conversas_abas_limpar_e_excluir_historico(control_env):
+    cfg, _svc, _bus, port = control_env
+    tok = cfg.inbox_token
+
+    # Criar duas abas
+    st_c1, _h1, d_c1 = _req(port, "POST", "/api/conversations", token=tok, body={})
+    assert st_c1 == 201
+    tab1 = json.loads(d_c1.decode("utf-8"))["conversation"]
+
+    st_c2, _h2, d_c2 = _req(
+        port, "POST", "/api/conversations", token=tok, body={"title": "Estudos"}
+    )
+    assert st_c2 == 201
+    tab2 = json.loads(d_c2.decode("utf-8"))["conversation"]
+    assert tab2["title"] == "Estudos"
+
+    # Enviar mensagens em abas isoladas (tab1 deve ganhar título automático)
+    st_m1, _hm1, _dm1 = _req(
+        port,
+        "POST",
+        "/api/chat",
+        token=tok,
+        body={
+            "conversation_id": tab1["id"],
+            "message": "Execute no PowerShell: Get-Date",
+            "executar_agora": False,
+        },
+    )
+    assert st_m1 == 200
+    st_m2, _hm2, _dm2 = _req(
+        port,
+        "POST",
+        "/api/chat",
+        token=tok,
+        body={
+            "conversation_id": tab2["id"],
+            "message": "Abra https://example.com",
+            "executar_agora": False,
+        },
+    )
+    assert st_m2 == 200
+
+    st_list, _hl, d_list = _req(port, "GET", "/api/conversations", token=tok)
+    assert st_list == 200
+    tabs = json.loads(d_list.decode("utf-8"))["conversations"]
+    ids = {t["id"] for t in tabs}
+    assert tab1["id"] in ids and tab2["id"] in ids
+    tab1_info = next(t for t in tabs if t["id"] == tab1["id"])
+    assert tab1_info["title"] != "Nova conversa"
+    assert tab1_info["message_count"] == 2
+
+    # Isolamento por aba
+    st_g1, _hg1, d_g1 = _req(
+        port, "GET", f"/api/chat?conversation_id={tab1['id']}", token=tok
+    )
+    assert st_g1 == 200
+    msgs1 = json.loads(d_g1.decode("utf-8"))["messages"]
+    assert len(msgs1) == 2 and all(m["conversation_id"] == tab1["id"] for m in msgs1)
+
+    # Renomear aba
+    st_ren, _hr, d_ren = _req(
+        port,
+        "PATCH",
+        f"/api/conversations/{tab1['id']}",
+        token=tok,
+        body={"title": "Automação PC"},
+    )
+    assert st_ren == 200
+    assert json.loads(d_ren.decode("utf-8"))["conversation"]["title"] == "Automação PC"
+
+    # Limpar mensagens de 1 aba mantendo a aba
+    st_clr, _hclr, d_clr = _req(
+        port, "POST", f"/api/conversations/{tab1['id']}/clear", token=tok, body={}
+    )
+    assert st_clr == 200
+    assert json.loads(d_clr.decode("utf-8"))["removed_messages"] == 2
+    st_g1_after, _hga, d_g1_after = _req(
+        port, "GET", f"/api/chat?conversation_id={tab1['id']}", token=tok
+    )
+    assert st_g1_after == 200
+    assert json.loads(d_g1_after.decode("utf-8"))["messages"] == []
+
+    # Mensagens da outra aba permanecem intactas
+    st_g2, _hg2, d_g2 = _req(
+        port, "GET", f"/api/chat?conversation_id={tab2['id']}", token=tok
+    )
+    assert st_g2 == 200
+    assert len(json.loads(d_g2.decode("utf-8"))["messages"]) == 2
+
+    # Excluir 1 aba
+    st_del1, _hd1, _dd1 = _req(
+        port, "DELETE", f"/api/conversations/{tab1['id']}", token=tok
+    )
+    assert st_del1 == 200
+    st_del1_404, _hd404, _dd404 = _req(
+        port, "DELETE", f"/api/conversations/{tab1['id']}", token=tok
+    )
+    assert st_del1_404 == 404
+
+    # Excluir todo o histórico
+    st_all, _hall, d_all = _req(port, "DELETE", "/api/conversations", token=tok)
+    assert st_all == 200
+    assert json.loads(d_all.decode("utf-8"))["removed_messages"] == 2
+    st_empty, _he, d_empty = _req(port, "GET", "/api/conversations", token=tok)
+    assert st_empty == 200
+    assert json.loads(d_empty.decode("utf-8"))["conversations"] == []
+
+    # ID inválido rejeitado
+    st_bad, _hb, _db = _req(
+        port, "GET", "/api/chat?conversation_id=../hack", token=tok
+    )
+    assert st_bad == 400
+
